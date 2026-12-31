@@ -120,6 +120,11 @@ internal fun SpendingScreen(
     }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    var trends by rememberSaveable { mutableStateOf(false) }
+    if (trends) {
+        TrendsContent(snapshot, month, today, onMonth) { trends = false }
+        return
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val fontScale = LocalDensity.current.fontScale
@@ -131,6 +136,7 @@ internal fun SpendingScreen(
         ) {
             item(key = "top") {
                 Column {
+                    TrendsSwitch(false) { trends = it }
                     FitText("${inr(summary.spent)} spent", MaterialTheme.typography.headlineLarge)
                     MonthSwitcher(month, today, onMonth)
                     if (categories.isEmpty()) EmptyNote(
