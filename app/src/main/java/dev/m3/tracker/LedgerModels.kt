@@ -152,5 +152,7 @@ internal fun matchingAlerts(primary: Transaction, entries: List<Transaction>): L
     entries.filter {
         it.id != primary.id && it.alerts.isNotEmpty() && it.details.direction != Direction.TRANSFER &&
             it.details.paise == primary.details.paise &&
-            (primary.details.direction == Direction.TRANSFER || primary.details.direction != it.details.direction)
+            (primary.details.direction == Direction.TRANSFER || primary.details.direction != it.details.direction) &&
+            // A split payment is already accounted for.
+            !it.isSplit(entries)
     }

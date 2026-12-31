@@ -365,6 +365,7 @@ internal fun BackupSection(ledger: Ledger, onMessage: (String) -> Unit) {
                     chosen = null
                     run("Couldn’t restore. Your data is unchanged.") {
                         checkNotNull(context.contentResolver.openInputStream(uri)).use { Backup.restore(context, ledger, it) }
+                        RecurringReminder.schedule(context)
                         "Backup restored."
                     }
                 }) { Text("Replace") }

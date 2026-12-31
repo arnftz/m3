@@ -297,6 +297,12 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                     RefundSection(entry, transactions, onFind = { sheet = "refund" },
                         onLink = { purchase -> change { ledger.linkRefund(entry.id, purchase) } }, onOpen = open)
                 },
+                split = entry.isSplit(transactions),
+                splitSection = {
+                    SplitSection(entry, transactions, snapshot.accounts, onSplit = { sheet = "split" }) {
+                        change(after = { selectedId = entry.splitOf ?: entry.id }) { ledger.unsplit(entry.id) }
+                    }
+                },
             )
         }
         "repeats" -> selected?.let { entry ->
@@ -314,8 +320,14 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 change(after = { sheet = "details" }) { ledger.linkRefund(entry.id, purchase) }
             }
         }
+        "split" -> selected?.let { entry ->
+            SplitSheet(entry, snapshot, { sheet = "details" }) { parts ->
+                // The other parts are written again, so the details return to the first one.
+                change(after = { selectedId = entry.splitOf ?: entry.id; sheet = "details" }) { ledger.split(entry.id, parts) }
+            }
+        }
         "edit" -> selected?.let { entry ->
-            EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }) { details, _ ->
+            EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }, locked = entry.isSplit(transactions)) { details, _ ->
                 change(after = { sheet = "details" }) { ledger.save(entry.id, details) }
             }
         }
@@ -402,9 +414,11 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         )
     }
     deletingId?.let { id ->
+        val parts = transactions.firstOrNull { it.id == id }?.let { splitGroup(it, transactions).size } ?: 0
         AlertDialog(
             onDismissRequest = { deletingId = null; sheet = "details" },
-            title = { Text("Delete transaction?") },
+            title = { Text(if (parts > 0) "Delete whole payment?" else "Delete transaction?") },
+            text = if (parts > 0) ({ Text("All $parts parts of this split payment will be deleted.") }) else null,
             confirmButton = {
                 TextButton(onClick = {
                     deletingId = null

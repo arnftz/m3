@@ -224,6 +224,7 @@ internal class Ledger private constructor(
         } else input
         val current = id?.let(::requireEntry)
         val previous = current?.details
+        if (current != null && inSplit(current)) keepSplit(db, current, details)
         require(previous?.direction != Direction.TRANSFER || details.direction == Direction.TRANSFER)
         require(current == null || current.alerts.isEmpty() || details.direction == current.details.direction)
         if (id != null && previous?.direction != details.direction) dropRefundLinks(db, id)
@@ -331,6 +332,8 @@ internal class Ledger private constructor(
 
     /** Fills blanks from a later alert, leaving everything the first alert or the owner already set. */
     private fun addMissing(db: SQLiteDatabase, entry: Transaction, payment: KotakPayment, key: String, time: Long) {
+        // The parts of a split payment share the payee; their accounts were set by the split.
+        if (inSplit(entry)) return nameSplit(db, entry, payment.counterparty)
         val transfer = entry.details.direction == Direction.TRANSFER
         val undoKey = entry.alerts.firstOrNull { it.key in undos }?.key
         var undo = undoKey?.let(undos::getValue)
@@ -394,7 +397,7 @@ internal class Ledger private constructor(
      */
     @Synchronized
     fun completePayment(id: Long, key: String, category: Category, note: String, accountId: Long?): Boolean = write { db ->
-        val entry = findPayment(id, key) ?: return@write false
+        val entry = findPayment(id, key)?.takeUnless(::inSplit) ?: return@write false
         require(category.name.isNotBlank())
         require(accountId == null || snapshot.value.accounts.any { it.id == accountId })
         val details = entry.details.copy(category = category, note = note, accountId = accountId ?: entry.details.accountId)
@@ -417,7 +420,7 @@ internal class Ledger private constructor(
     fun completeAsTransfer(
         id: Long, key: String, bankAccountId: Long, otherName: String, otherType: AccountType, note: String,
     ): Boolean = write { db ->
-        val entry = findPayment(id, key) ?: return@write false
+        val entry = findPayment(id, key)?.takeUnless(::inSplit) ?: return@write false
         require(otherType == AccountType.DEBT || otherType == AccountType.SAVINGS)
         val name = otherName.trim()
         require(name.isNotEmpty()) { "Enter a name." }
@@ -473,6 +476,7 @@ internal class Ledger private constructor(
         val undo = undos[key]?.takeIf { it.before.id == shown.id } ?: return@write false
         val before = undo.before
         val current = snapshot.value.transactions.firstOrNull { it.id == before.id } ?: return@write false
+        if (inSplit(current)) return@write false
         val keys = current.alerts.map { it.key }
         if (key !in keys || keys.toSet() != before.alerts.map { it.key }.toSet()) return@write false
         db.update("entries", before.details.values(), "id = ?", arrayOf(before.id.toString()))
@@ -704,6 +708,7 @@ internal class Ledger private constructor(
     @Synchronized
     fun assignAccount(id: Long, accountId: Long, rememberKotak: Boolean) = write { db ->
         val entry = requireEntry(id)
+        require(!inSplit(entry)) { "Undo the split before changing the account." }
         require(entry.details.direction != Direction.TRANSFER)
         require(snapshot.value.accounts.any { it.id == accountId && !it.archived })
         db.update("entries", contentValuesOf("account_id" to accountId), "id = ?", arrayOf(id.toString()))
@@ -715,6 +720,7 @@ internal class Ledger private constructor(
         val main = requireEntry(id)
         require(main.alerts.isNotEmpty())
         val matching = matchingId?.let(::requireEntry)
+        require(!inSplit(main) && (matching == null || !inSplit(matching))) { "A split payment can’t become a transfer." }
         require(matching == null || matchingAlerts(main, listOf(matching)).isNotEmpty())
         val matchingDetails = matching?.details
         val details = main.details
@@ -862,9 +868,107 @@ internal class Ledger private constructor(
 
     @Synchronized
     fun delete(id: Long): List<Receipt> = write { db ->
-        val receipts = requireEntry(id).receipts
-        db.delete("entries", "id = ?", arrayOf(id.toString()))
-        receipts
+        val entry = requireEntry(id)
+        // Deleting any part deletes the whole payment: the first part cascades to the rest.
+        val group = splitGroup(entry, snapshot.value.transactions).ifEmpty { listOf(entry) }
+        db.delete("entries", "id = ?", arrayOf(group.first().id.toString()))
+        group.flatMap { it.receipts }
+    }
+
+    /**
+     * Divides a payment into [parts], or divides it again. [id] is any entry of the payment. The first entry keeps
+     * the alerts, so one payment stays one payment; the others point to it. Nothing is learned about the payee.
+     */
+    @Synchronized
+    fun split(id: Long, parts: List<SplitPart>) = write { db ->
+        val entry = requireEntry(id)
+        val members = splitGroup(entry, snapshot.value.transactions).ifEmpty { listOf(entry) }
+        val root = members.first()
+        val bank = root.details.accountId
+        require(members.none { it.refunded > 0 }) { "Part of this payment was refunded, so it can’t be split again." }
+        require(root.details.direction == Direction.EXPENSE && bank != null) { "Only an expense with an account can be split." }
+        val ordered = orderParts(parts, members.sumOf { it.details.paise })
+        keepAmount(db, root, members.sumOf { it.details.paise })
+        moveReceipts(db, members)
+        db.delete("entries", "split_of = ?", arrayOf(root.id.toString()))
+        ordered.forEachIndexed { index, part ->
+            val friend = part.friend?.trim()?.takeIf(String::isNotEmpty)
+            val category = if (friend == null) part.category else Category()
+            offer(db, Direction.EXPENSE, category)
+            if (index == 0) {
+                val details = root.details.copy(paise = part.paise, category = category,
+                    note = part.note.ifBlank { root.details.note })
+                db.update("entries", details.values(), "id = ?", arrayOf(root.id.toString()))
+            } else {
+                val destination = friend?.let { friendAccount(db, it, bank) }
+                // The entry is new, but what was written on the same part before stays.
+                val before = members.drop(1).map { it.details }
+                    .firstOrNull { it.category == category && it.destinationId == destination }
+                val details = EntryDetails(part.paise, if (friend == null) Direction.EXPENSE else Direction.TRANSFER,
+                    root.details.party, category, root.details.time, bank, destination,
+                    before?.notes.orEmpty(), before?.tags.orEmpty(), part.note)
+                db.insertOrThrow("entries", null, details.values().apply { put("split_of", root.id) })
+            }
+        }
+        // The popup's Undo would put back the full amount beside the other parts.
+        root.alerts.forEach { undos.remove(it.key) }
+    }
+
+    /** Makes a split payment one entry again, with the first part's category. */
+    @Synchronized
+    fun unsplit(id: Long) = write { db ->
+        val members = splitGroup(requireEntry(id), snapshot.value.transactions)
+        require(members.isNotEmpty()) { "This payment isn’t split." }
+        require(members.none { it.refunded > 0 }) { "Part of this payment was refunded, so the split can’t be undone." }
+        val root = members.first()
+        moveReceipts(db, members)
+        db.delete("entries", "split_of = ?", arrayOf(root.id.toString()))
+        db.update("entries", contentValuesOf("paise" to members.sumOf { it.details.paise }), "id = ?",
+            arrayOf(root.id.toString()))
+    }
+
+    private fun inSplit(entry: Transaction): Boolean = entry.isSplit(snapshot.value.transactions)
+
+    /** Alerts saved before amounts were kept would otherwise be compared with the first part's smaller amount. */
+    private fun keepAmount(db: SQLiteDatabase, root: Transaction, paise: Long) {
+        db.update("sms_sources", contentValuesOf("paise" to paise), "entry_id = ? AND paise IS NULL",
+            arrayOf(root.id.toString()))
+    }
+
+    /** Receipts on the other parts would be deleted with them. */
+    private fun moveReceipts(db: SQLiteDatabase, members: List<Transaction>) {
+        for (part in members.drop(1)) db.update("receipts", contentValuesOf("entry_id" to members.first().id),
+            "entry_id = ?", arrayOf(part.id.toString()))
+    }
+
+    private fun friendAccount(db: SQLiteDatabase, name: String, bank: Long): Long {
+        val found = db.queryRows("SELECT id, name, type FROM accounts") {
+            Triple(getLong(0), getString(1), AccountType.valueOf(getString(2)))
+        }.firstOrNull { it.second.equals(name, ignoreCase = true) }
+            ?: return db.insertOrThrow("accounts", null, contentValuesOf("name" to name, "type" to AccountType.DEBT.name))
+        val (id, existing, type) = found
+        require(type == AccountType.DEBT) { "$existing is already a ${type.label.lowercase()} account. Use another name." }
+        require(id != bank) { "A payment can’t be lent from and to the same account." }
+        db.update("accounts", contentValuesOf("archived" to false), "id = ?", arrayOf(id.toString()))
+        return id
+    }
+
+    /** A part of a split can't change on its own in ways that change the whole payment. */
+    private fun keepSplit(db: SQLiteDatabase, current: Transaction, details: EntryDetails) {
+        val old = current.details
+        require(details.paise == old.paise && details.direction == old.direction && details.accountId == old.accountId &&
+            details.destinationId == old.destinationId) { "Use Edit split to change amounts or accounts." }
+        if (details.time != old.time) {
+            val root = (current.splitOf ?: current.id).toString()
+            db.update("entries", contentValuesOf("time" to details.time), "id = ? OR split_of = ?", arrayOf(root, root))
+        }
+    }
+
+    private fun nameSplit(db: SQLiteDatabase, entry: Transaction, party: String) {
+        if (party.isBlank()) return
+        val root = (entry.splitOf ?: entry.id).toString()
+        db.update("entries", contentValuesOf("party" to party.trim()), "(id = ? OR split_of = ?) AND party = ''",
+            arrayOf(root, root))
     }
 
     private fun requireEntry(id: Long): Transaction =
