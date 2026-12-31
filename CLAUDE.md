@@ -8,7 +8,7 @@ When the owner says “tag a payment,” the immediate request is to choose its 
 
 ## Status (1 January 2027, version 0.8.0)
 
-0.8.0 is on the branch `overnight-0.8`, tested on the emulator only and not yet on the owner's phone. It upgrades the database to schema 6, which 0.7.0 cannot open, so the owner must tap **Back up now** before installing it. The popup still has to be confirmed with a real payment.
+0.8.0 was installed on the owner's phone on 1 January 2027 with its data intact. It upgraded the database to schema 6, which 0.7.0 cannot open. Builds for the phone must use the key in `~/.android/debug.keystore`; `scripts/emulator.sh build` does. The popup still has to be confirmed with a real payment.
 
 **Popup.** Every new payment opens a card, including repeat payees. `PaymentOverlay` shows it as a floating window (`TYPE_APPLICATION_OVERLAY`), because OxygenOS blocks activities started from the background even with "display over other apps". Dialogs and dropdowns cannot open from that window. Apps such as Google Pay can hide floating windows, so the card may only appear after leaving them. `PaymentPrompt` also posts a notification, removed once the card has focus. `PaymentPopupActivity` shows the same card from the notification or a Sort button. `PaymentCard.kt` is the card: one tap saves, then Undo, and it closes itself after five seconds.
 
