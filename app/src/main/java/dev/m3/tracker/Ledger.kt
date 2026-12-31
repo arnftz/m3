@@ -750,13 +750,19 @@ internal class Ledger private constructor(
     }
 
     @Synchronized
-    fun saveAccount(id: Long?, name: String, type: AccountType, opening: Long?, date: LocalDate?) = write { db ->
+    fun saveAccount(
+        id: Long?, name: String, type: AccountType, opening: Long?, date: LocalDate?,
+        goal: Long? = null, goalDate: LocalDate? = null,
+    ) = write { db ->
         require(name.isNotBlank() && ((opening == null) == (date == null)))
+        require(if (goal == null) goalDate == null else goal > 0)
+        val saving = type == AccountType.SAVINGS
         require(snapshot.value.accounts.none { it.id != id && it.name.equals(name.trim(), ignoreCase = true) }) {
             "An account with that name already exists."
         }
         val values = contentValuesOf("name" to name.trim(), "type" to type.name,
-            "opening_paise" to opening, "opening_date" to date?.toString())
+            "opening_paise" to opening, "opening_date" to date?.toString(),
+            "goal_paise" to goal.takeIf { saving }, "goal_date" to goalDate?.toString().takeIf { saving })
         if (id == null) db.insertOrThrow("accounts", null, values)
         else check(db.update("accounts", values, "id = ?", arrayOf(id.toString())) == 1)
     }

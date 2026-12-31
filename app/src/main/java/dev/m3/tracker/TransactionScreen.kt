@@ -284,9 +284,9 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
             val account = snapshot.accounts.firstOrNull { it.id == accountEditorId }
             AccountEditorSheet(
                 account, onDismiss = { sheet = accountEditorFrom },
-                onSave = { name, type, opening, date ->
+                onSave = { name, type, opening, date, goal, goalDate ->
                     change(after = { sheet = accountEditorFrom }) {
-                        ledger.saveAccount(account?.id, name, type, opening, date)
+                        ledger.saveAccount(account?.id, name, type, opening, date, goal, goalDate)
                     }
                 },
                 onArchive = account?.let {

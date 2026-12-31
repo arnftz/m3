@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
+import java.time.LocalDate
 
 private val spendable = setOf(AccountType.CASH, AccountType.BANK, AccountType.WALLET)
 private val needsOpening = spendable + AccountType.CARD
@@ -97,12 +98,14 @@ private fun AccountRow(account: Account, balance: BigDecimal, onClick: () -> Uni
                     -1 -> "you owe ${formatInr(balance.negate())}"
                     else -> "settled"
                 }
-                AccountType.SAVINGS -> null
+                AccountType.SAVINGS -> account.goalPaise?.let { goalText(it, account.goalDate, balance, LocalDate.now()) }
                 else -> account.type.label
             }
             if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = if (account.type == AccountType.DEBT) MaterialTheme.typography.bodyLarge
                     else MaterialTheme.typography.bodySmall)
+            val goal = account.goalPaise?.takeIf { account.type == AccountType.SAVINGS }
+            if (goal != null) GoalBar(goalProgress(goal, account.goalDate, balance, LocalDate.now()).share)
         }
         if (account.type in needsOpening && account.openingPaise == null) {
             Text("Set balance", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
