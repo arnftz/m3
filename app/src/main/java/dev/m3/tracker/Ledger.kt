@@ -761,6 +761,39 @@ internal class Ledger private constructor(
         else check(db.update("accounts", values, "id = ?", arrayOf(id.toString())) == 1)
     }
 
+    /**
+     * Keeps what the bank showed. An account with no opening balance gets one dated that day, worked back from the
+     * day's activity so far, so the first check always matches.
+     */
+    @Synchronized
+    fun checkBalance(accountId: Long, paise: Long, time: Long = System.currentTimeMillis()) = write { db ->
+        val account = snapshot.value.accounts.first { it.id == accountId }
+        require(account.type in checkable)
+        if (account.openingPaise == null) {
+            val date = localDate(time)
+            val activity = snapshot.value.transactions.map { it.details }
+                .filter { it.time <= time && localDate(it.time) == date }.sumOf { it.effectOn(accountId) }
+            db.update("accounts", contentValuesOf("opening_paise" to paise - activity, "opening_date" to date.toString()),
+                "id = ?", arrayOf(accountId.toString()))
+        }
+        db.insertOrThrow("balance_checks", null,
+            contentValuesOf("account_id" to accountId, "time" to time, "paise" to paise))
+    }
+
+    /** Adds the one entry that makes a check match. It has no payee, so it teaches no rule. */
+    @Synchronized
+    fun adjustBalance(checkId: Long) = write { db ->
+        val check = snapshot.value.checks.first { it.id == checkId }
+        val account = snapshot.value.accounts.first { it.id == check.accountId }
+        val difference = check.difference(account, snapshot.value.transactions).movePointRight(2).longValueExact()
+        if (difference == 0L) return@write
+        val direction = if (difference > 0) Direction.EXPENSE else Direction.INCOME
+        val category = Category("Other", if (difference > 0) "Adjustment" else "")
+        db.insertOrThrow("entries", null, EntryDetails(abs(difference), direction, "", category, check.time, account.id,
+            note = "Balance adjustment").values())
+        offer(db, direction, category)
+    }
+
     @Synchronized
     fun archive(id: Long, archived: Boolean) = write { db ->
         db.update("accounts", contentValuesOf("archived" to archived), "id = ?", arrayOf(id.toString()))

@@ -86,6 +86,8 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
     var accountEditorFrom by rememberSaveable { mutableStateOf<String?>(null) }
     var accountEditorId by rememberSaveable { mutableStateOf<Long?>(null) }
     var accountFilter by rememberSaveable { mutableStateOf<Long?>(null) }
+    var checkAccountId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var checkCompared by rememberSaveable { mutableStateOf(false) }
     var receiptTarget by rememberSaveable { mutableStateOf<Long?>(null) }
     var previewId by rememberSaveable { mutableStateOf<String?>(null) }
     var removingReceiptId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -140,6 +142,12 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         accountEditorFrom = from
         accountEditorId = id
         sheet = "accountEditor"
+    }
+
+    fun startCheck(id: Long) {
+        checkAccountId = id
+        checkCompared = false
+        sheet = "checkBalance"
     }
 
     var canPopUp by remember { mutableStateOf(PaymentPrompt.canPopUp(context)) }
@@ -228,7 +236,8 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                     )
                     Tab.SPENDING -> SpendingScreen(snapshot, month, today, onMonth, onSort = ::sort, onOpen = open)
                     Tab.ACCOUNTS -> AccountsScreen(
-                        ledger, snapshot,
+                        ledger, snapshot, today,
+                        onCheck = { startCheck(it.id) },
                         onNew = { startAccountEditor(null) },
                         onEdit = { startAccountEditor(null, it.id) },
                         onImport = { pickImport.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
@@ -295,7 +304,33 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 onShowPayments = account?.takeIf { accountEditorFrom == null }?.let {
                     { showPayments(it.id, Filter.ALL); sheet = null }
                 },
+                onCheck = account?.takeIf { accountEditorFrom == null && !it.archived && it.type in checkable }?.let {
+                    { startCheck(it.id) }
+                },
             )
+        }
+        "checkBalance" -> snapshot.accounts.firstOrNull { it.id == checkAccountId }?.let { account ->
+            CheckBalanceSheet(
+                account, snapshot, today, checkCompared, onDismiss = { sheet = null },
+                onCompare = { paise ->
+                    change(after = { checkCompared = true }) { ledger.checkBalance(account.id, paise) }
+                },
+                onAddMissing = { checkCompared = true; sheet = "missing" },
+                onAdjust = { check -> change(after = { checkCompared = true }) { ledger.adjustBalance(check.id) } },
+                onOpen = open,
+            )
+        }
+        "missing" -> snapshot.accounts.firstOrNull { it.id == checkAccountId }?.let { account ->
+            latestCheck(account, snapshot.checks, transactions)?.let { result ->
+                val prefill = EntryDetails(
+                    result.difference.abs().movePointRight(2).longValueExact(),
+                    if (result.difference.signum() < 0) Direction.INCOME else Direction.EXPENSE,
+                    "", Category(), result.check.time - 1, account.id,
+                )
+                EntryEditorSheet(null, snapshot, 0, { sheet = "checkBalance" }, prefill) { details, _ ->
+                    change(after = { sheet = "checkBalance" }) { ledger.save(null, details, useLearnedCategory = true) }
+                }
+            }
         }
         "accountFilter" -> LedgerSheet("Filter by account", { sheet = null }) {
             TextButton(onClick = { accountFilter = null; sheet = null }) { Text("All accounts") }

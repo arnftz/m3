@@ -110,10 +110,12 @@ internal fun EntryEditorSheet(
     snapshot: LedgerSnapshot,
     round: Int,
     onDismiss: () -> Unit,
+    /** What a new entry starts with. */
+    prefill: EntryDetails? = null,
     onSave: (EntryDetails, again: Boolean) -> Unit,
 ) {
     val accounts = snapshot.accounts
-    val entry = existing?.details
+    val entry = existing?.details ?: prefill
     val key = existing?.id
     // "Save and add another" starts a new round: the date, type and account stay, the rest clears.
     val lastAccount = remember(key) {
@@ -132,7 +134,7 @@ internal fun EntryEditorSheet(
     var notes by rememberSaveable(key, round) { mutableStateOf(entry?.notes.orEmpty()) }
     var tags by rememberSaveable(key, round) { mutableStateOf(entry?.tags?.joinToString(", ").orEmpty()) }
     var time by rememberSaveable(key) { mutableStateOf(entry?.time ?: System.currentTimeMillis()) }
-    var account by rememberSaveable(key) { mutableStateOf(if (existing == null) lastAccount else entry?.accountId) }
+    var account by rememberSaveable(key) { mutableStateOf(if (entry == null) lastAccount else entry.accountId) }
     var destination by rememberSaveable(key) { mutableStateOf(entry?.destinationId) }
     var more by rememberSaveable(key) { mutableStateOf(entry != null && (entry.notes.isNotBlank() || entry.tags.isNotEmpty())) }
     val paise = parsePaise(amount)
@@ -145,7 +147,7 @@ internal fun EntryEditorSheet(
     }
     val chosen = if (categoryTouched) Category(category, subcategory) else ranking.best.takeIf { paise != null } ?: Category()
     val amountFocus = remember { FocusRequester() }
-    LaunchedEffect(round) { if (existing == null) runCatching { amountFocus.requestFocus() } }
+    LaunchedEffect(round) { if (entry == null) runCatching { amountFocus.requestFocus() } }
 
     LedgerSheet(if (existing == null) "Add transaction" else "Edit transaction", onDismiss) {
         if (existing == null) {
@@ -194,7 +196,7 @@ internal fun EntryEditorSheet(
                 destination.takeIf { transfer }, notes, distinctTags(tags.split(',')), note), again)
         }
         AccentButton(if (existing == null) "Save" else "Save changes", { submit(false) }, Modifier.fillMaxWidth(), valid)
-        if (existing == null) TextButton(
+        if (existing == null && prefill == null) TextButton(
             onClick = { submit(true) }, enabled = valid, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         ) { Text("Save and add another") }
     }

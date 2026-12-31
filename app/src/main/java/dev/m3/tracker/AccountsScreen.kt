@@ -20,14 +20,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
+import java.time.LocalDate
 
 private val spendable = setOf(AccountType.CASH, AccountType.BANK, AccountType.WALLET)
-private val needsOpening = spendable + AccountType.CARD
 
 @Composable
 internal fun AccountsScreen(
     ledger: Ledger,
     snapshot: LedgerSnapshot,
+    today: LocalDate,
+    onCheck: (Account) -> Unit,
     onNew: () -> Unit,
     onEdit: (Account) -> Unit,
     onImport: () -> Unit,
@@ -38,7 +40,7 @@ internal fun AccountsScreen(
     val liquid = active.filter { it.type in spendable }
     val (counted, uncounted) = liquid.partition { it.openingPaise != null }
     val groups = listOf(
-        "Accounts" to active.filter { it.type in needsOpening },
+        "Accounts" to active.filter { it.type in checkable },
         "Savings" to active.filter { it.type == AccountType.SAVINGS },
         "Friends" to active.filter { it.type == AccountType.DEBT },
         "Archived" to archived,
@@ -67,7 +69,12 @@ internal fun AccountsScreen(
             item(key = title) {
                 Text(title, Modifier.padding(top = 22.dp, bottom = 4.dp), style = MaterialTheme.typography.titleLarge)
             }
-            items(accounts, key = { it.id }) { AccountRow(it, balances.getValue(it.id)) { onEdit(it) } }
+            items(accounts, key = { it.id }) {
+                val result = if (it.type in checkable && !it.archived) {
+                    latestCheck(it, snapshot.checks, snapshot.transactions)
+                } else null
+                AccountRow(it, balances.getValue(it.id), result, today, onCheck = { onCheck(it) }) { onEdit(it) }
+            }
         }
         item(key = "actions") {
             Column(Modifier.padding(top = 20.dp), Arrangement.spacedBy(8.dp)) {
@@ -82,7 +89,9 @@ internal fun AccountsScreen(
 }
 
 @Composable
-private fun AccountRow(account: Account, balance: BigDecimal, onClick: () -> Unit) {
+private fun AccountRow(
+    account: Account, balance: BigDecimal, result: CheckResult?, today: LocalDate, onCheck: () -> Unit, onClick: () -> Unit,
+) {
     Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Edit account", onClick = onClick).heightIn(min = 56.dp)
             .padding(vertical = 8.dp),
@@ -98,14 +107,23 @@ private fun AccountRow(account: Account, balance: BigDecimal, onClick: () -> Uni
                     else -> "settled"
                 }
                 AccountType.SAVINGS -> null
-                else -> account.type.label
+                else -> when {
+                    result == null -> account.type.label
+                    result.matches -> "${account.type.label}, ${checkedAgo(result.check.time, today)}, matches"
+                    else -> differenceText(account.type, result.difference).let {
+                        val short = if (it.startsWith("M³ has ")) it.removePrefix("M³ has ") else it.replaceFirstChar(Char::lowercase)
+                        "${account.type.label}, $short"
+                    }
+                }
             }
             if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = if (account.type == AccountType.DEBT) MaterialTheme.typography.bodyLarge
                     else MaterialTheme.typography.bodySmall)
         }
-        if (account.type in needsOpening && account.openingPaise == null) {
-            Text("Set balance", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+        if (account.type in checkable && account.openingPaise == null) {
+            if (account.archived) {
+                Text("Set balance", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+            } else TextButton(onClick = onCheck) { Text("Set balance", style = MaterialTheme.typography.labelLarge) }
         } else if (account.type != AccountType.DEBT) Text(formatInr(balance), style = MaterialTheme.typography.titleMedium)
     }
 }
