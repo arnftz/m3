@@ -805,6 +805,15 @@ internal class Ledger private constructor(
         db.update("accounts", contentValuesOf("archived" to archived), "id = ?", arrayOf(id.toString()))
     }
 
+    /** Replaces every budget at once. A blank name is all spending; limits of zero or less are dropped. */
+    @Synchronized
+    fun setBudgets(limits: Map<String, Long>) = write { db ->
+        db.delete("budgets", null, null)
+        for ((category, paise) in limits) {
+            if (paise > 0) db.insertOrThrow("budgets", null, contentValuesOf("category" to category, "paise" to paise))
+        }
+    }
+
     @Synchronized
     fun addReceipt(id: Long, receipt: Receipt) = write { db ->
         db.insertOrThrow("receipts", null, contentValuesOf("id" to receipt.id, "entry_id" to id, "name" to receipt.name))
@@ -892,7 +901,10 @@ internal class Ledger private constructor(
             instance ?: Ledger(context, "ledger.db", File(context.applicationContext.filesDir, "receipts"))
                 .also {
                     val app = context.applicationContext
-                    it.onChange = { QuickAddWidget.refresh(app) }
+                    it.onChange = {
+                        QuickAddWidget.refresh(app)
+                        BudgetAlerts.check(app)
+                    }
                     instance = it
                 }
         }

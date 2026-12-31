@@ -59,12 +59,17 @@ internal fun HomeScreen(
     onSort: () -> Unit,
     onOpen: (Transaction) -> Unit,
     onAllPayments: () -> Unit,
+    onBudgets: () -> Unit = {},
 ) {
     val transactions = snapshot.transactions
     val summary = remember(transactions, month) { summarize(transactions, month) }
     val entries = remember(transactions, month) { transactions.filter { YearMonth.from(localDate(it.details.time)) == month } }
     val recent = remember(entries) { entries.take(RECENT).groupBy { localDate(it.details.time) } }
     val review = remember(transactions) { reviewText(transactions) }
+    // Only this month can still be acted on.
+    val budgets = remember(snapshot, month, today) {
+        if (month == YearMonth.from(today)) budgetStatuses(snapshot, month) else emptyList()
+    }
     var picked by rememberSaveable(month.toString()) { mutableStateOf<Int?>(null) }
     val elapsed = summary.daysElapsed(today).coerceAtLeast(1)
     val selected = (picked ?: if (month == YearMonth.from(today)) today.dayOfMonth
@@ -87,6 +92,9 @@ internal fun HomeScreen(
                 val on = if (date == today) "today"
                     else "on " + date.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
                 if (summary.spent > 0) DailyBars(summary.days, elapsed, selected, "${inr(summary.days[selected - 1])} $on") { picked = it }
+                budgetWarning(budgets)?.let { line ->
+                    BudgetWarning(line, budgets.any { it.level == BudgetLevel.OVER }, onBudgets)
+                }
                 if (setup != null) ActionStrip(setup.title, setup.action, setup.run, Modifier.padding(top = 16.dp), setup.detail)
                 if (review != null) ActionStrip(review, "Sort", onSort, Modifier.padding(top = 16.dp))
             }
