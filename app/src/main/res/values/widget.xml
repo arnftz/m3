@@ -1,0 +1,7 @@
+<resources>
+    <color name="widget_ground">#FFFFFFFF</color>
+    <color name="widget_text">#FF1B1B1F</color>
+    <color name="widget_quiet">#FF5E6266</color>
+    <string name="widget_description">See what you spent today and add a payment</string>
+    <color name="widget_button">#FFEFF0F2</color>
+</resources>

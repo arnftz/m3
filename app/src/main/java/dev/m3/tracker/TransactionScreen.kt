@@ -144,10 +144,13 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
 
     var canPopUp by remember { mutableStateOf(PaymentPrompt.canPopUp(context)) }
     var canNotify by remember { mutableStateOf(PaymentPrompt.canNotify(context)) }
+    var readsApps by remember { mutableStateOf(PaymentAlertListener.isOn(context)) }
     var today by remember { mutableStateOf(LocalDate.now()) }
     LifecycleResumeEffect(context) {
         canPopUp = PaymentPrompt.canPopUp(context)
         canNotify = PaymentPrompt.canNotify(context)
+        readsApps = PaymentAlertListener.isOn(context)
+        PaymentAlertListener.wake(context)
         smsEnabled = context.checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
         today = LocalDate.now()
         onPauseOrDispose {}
@@ -193,6 +196,9 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
             else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
         }
+        !readsApps -> SetupStep("Hear about payments sooner", "Let M³ read Google Pay and Kotak811 notifications.", "Turn on") {
+            PaymentAlertListener.openSettings(context)
+        }
         else -> null
     }
 
@@ -209,6 +215,7 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 when (tab) {
                     Tab.HOME -> HomeScreen(
                         snapshot, month, today, setup, onMonth,
+                        onScan = { context.startActivity(Intent(context, ScanActivity::class.java)) },
                         onSearch = { showPayments(null, Filter.ALL); focusSearch = true },
                         onSort = ::sort, onOpen = open,
                         onAllPayments = { showPayments(null, Filter.ALL) },

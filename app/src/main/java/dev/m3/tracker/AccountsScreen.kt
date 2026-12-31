@@ -73,6 +73,8 @@ internal fun AccountsScreen(
             Column(Modifier.padding(top = 20.dp), Arrangement.spacedBy(8.dp)) {
                 AccentButton("New account", onNew, Modifier.fillMaxWidth())
                 TextButton(onClick = onImport, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("Import history file") }
+                WidgetSection()
+                AppAlertsSection()
                 BackupSection(ledger, onMessage)
             }
         }

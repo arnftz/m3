@@ -303,13 +303,13 @@ internal fun PaymentCard(
                         val amount = formatInr(BigDecimal.valueOf(details.paise, 2))
                         Text(if (received) "+$amount" else amount, style = MaterialTheme.typography.displaySmall,
                             color = if (received) MaterialTheme.ledger.income else colors.onSurface)
-                        Text(details.party.ifBlank { "Unknown payee" }, style = MaterialTheme.typography.titleMedium,
+                        Text(details.party.ifBlank { if (AlertSource.ofKey(alertKey) == AlertSource.HAND) "Added by you" else "Unknown payee" }, style = MaterialTheme.typography.titleMedium,
                             maxLines = 2, overflow = TextOverflow.Ellipsis)
                         val bank = snapshot.accounts.firstOrNull {
                             it.id == if (received && details.direction == Direction.TRANSFER) details.destinationId else details.accountId
                         }
                         Text(
-                            listOfNotNull(paidAt(details.time), listOfNotNull(bank?.name, alert.suffix?.let { "••$it" })
+                            listOfNotNull(paidAt(details.time), listOfNotNull(bank?.name, entry.suffix?.let { "••$it" })
                                 .joinToString(" ").ifEmpty { null }).joinToString(", "),
                             style = MaterialTheme.typography.bodyMedium, color = colors.onSurfaceVariant,
                         )
@@ -388,7 +388,7 @@ internal fun PaymentCard(
     }
 }
 
-private fun paidAt(time: Long): String {
+internal fun paidAt(time: Long): String {
     val paid = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault())
     val clock = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).format(paid)
     return if (paid.toLocalDate() == LocalDate.now()) clock else "${DateTimeFormatter.ofPattern("d MMM").format(paid)}, $clock"
@@ -438,7 +438,7 @@ private fun BankChoice(banks: List<Account>, selected: Long?, onSelect: (Long) -
 }
 
 @Composable
-private fun Chip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
+internal fun Chip(label: String, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     FilterChip(
         selected, onClick, label = { Text(label, style = MaterialTheme.typography.labelLarge) },
         modifier = Modifier.heightIn(min = 48.dp), enabled = enabled, shape = shape,

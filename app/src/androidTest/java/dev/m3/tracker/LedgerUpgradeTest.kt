@@ -3,10 +3,13 @@ package dev.m3.tracker
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
+import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -35,6 +38,11 @@ class LedgerUpgradeTest : Instrumentation() {
             exerciseLaterSchemas(targetContext, name)
             exerciseTransfers(targetContext, name)
             exerciseUndo(targetContext, name)
+            exerciseAppAlerts()
+            exerciseSources(targetContext, name)
+            exerciseQuickAdd(targetContext, name)
+            exercisePayLinks()
+            exerciseScanner()
             exerciseBackup(targetContext, name)
             exerciseBackupFiles()
         }
@@ -42,7 +50,7 @@ class LedgerUpgradeTest : Instrumentation() {
         val report = result.fold(
             {
                 "Ledger migration, capture, account rules, transfers, cash flow, receipts, messages, popup, import, " +
-                    "friends and savings, undo and backup passed.\n"
+                    "friends and savings, undo, app notifications, quick add, pay links, scanner and backup passed.\n"
             },
             { it.stackTraceToString() },
         )
@@ -207,8 +215,8 @@ class LedgerUpgradeTest : Instrumentation() {
             4000, Direction.EXPENSE, "DEMO CAFE", ref)
         check("Sent Rs.1,240.50 from Kotak Bank A/c X1234 to Dr. A UPI STORE on 31-12-26. UPI Ref $ref. Not done by you? Tap demo.in/x",
             124050, Direction.EXPENSE, "Dr. A UPI STORE", ref)
-        check("Sent Rs.40.00 from Kotak Bank AC X1234 to demo.cafe@upi on 31-12-26.UPI Ref $ref. Not you, demo.in/x",
-            4000, Direction.EXPENSE, "demo.cafe@upi", ref)
+        check("Sent Rs.40.00 from Kotak Bank AC X1234 to demo.cafe@invalid on 31-12-26.UPI Ref $ref. Not you, demo.in/x",
+            4000, Direction.EXPENSE, "demo.cafe@invalid", ref)
         check("Sent Rs.40.00 from XX1234 to DEMO on 31-Dec-26. UPI ref no. $ref. Not you? Tap demo.in/x to report -Kotak",
             4000, Direction.EXPENSE, "DEMO", ref, "JD-KOTAKD-S")
         check("Received Rs.500.00 in your Kotak Bank AC 1234 from DEMO PERSON on 31-12-26.UPI Ref:$ref",
@@ -363,7 +371,7 @@ class LedgerUpgradeTest : Instrumentation() {
         val month = YearMonth.from(localDate(now))
         val sent = KotakPayment(40_000, Direction.EXPENSE, "DEMO FRIEND", "523456789001", "1234")
         val back = KotakPayment(15_000, Direction.INCOME, "DEMO FRIEND", "523456789002", "1234")
-        val saving = KotakPayment(100_000, Direction.EXPENSE, "demo.saver@upi", "523456789003", "1234")
+        val saving = KotakPayment(100_000, Direction.EXPENSE, "demo.saver@invalid", "523456789003", "1234")
         Ledger.forDatabase(context, name).use { ledger ->
             val bank = ledger.bankAccount("Bank")
             val sentId = checkNotNull(ledger.capture(sent, now, sent.key()))
@@ -416,7 +424,7 @@ class LedgerUpgradeTest : Instrumentation() {
             check(checkNotNull(ledger.findPayment(fourthId, fourth.key())).needsCategory)
             ledger.categorize(fourthId, Category("Food"))
             check("demo friend" !in ledger.snapshot.value.payeeAccounts)
-            check("demo.saver@upi" in ledger.snapshot.value.payeeAccounts)
+            check("demo.saver@invalid" in ledger.snapshot.value.payeeAccounts)
 
             check(!ledger.setNote(fourthId, sent.key(), "wrong"))
             check(ledger.setNote(savingId, saving.key(), "rainy day"))
@@ -490,6 +498,259 @@ class LedgerUpgradeTest : Instrumentation() {
             check(!ledger.undoPayment(blank, fifth.key()))
             check(entry(fifthId) == reused)
         }
+    }
+
+    /** Made-up wording: the real notifications are not documented. */
+    private fun exerciseAppAlerts() {
+        fun check(title: String, body: String, paise: Long, direction: Direction, party: String,
+            reference: String? = null, suffix: String? = null) {
+            val found = AppAlertParser.parse(title, body)
+            check(found == KotakPayment(paise, direction, party, reference, suffix)) { "$title | $body gave $found" }
+        }
+        val out = Direction.EXPENSE
+        val into = Direction.INCOME
+        check("Demo Pal paid you ₹20.00", "Tap to view", 2_000, into, "Demo Pal")
+        check("Demo Pal", "Paid you ₹1,250", 125_000, into, "Demo Pal")
+        check("Dr. Demo Pal sent you ₹20", "Lunch", 2_000, into, "Dr. Demo Pal")
+        check("Payment successful", "You paid ₹45.50 to Demo Cafe", 4_550, out, "Demo Cafe")
+        check("₹45 paid to Demo Cafe", "Tap to view details", 4_500, out, "Demo Cafe")
+        check("Payment of ₹45 to Demo Cafe was successful", "", 4_500, out, "Demo Cafe")
+        check("Money received", "You have received a payment of Rs. 100 from DEMO PAL.", 10_000, into, "DEMO PAL")
+        check("Money sent!", "Rs.100.00 sent from your Kotak811 a/c XX1234 to DEMO PAL via UPI. Ref 123456789001. Avl bal Rs.900.00",
+            10_000, out, "DEMO PAL", "123456789001", "1234")
+        check("Account debited", "₹100 debited from A/c XX1234 on 31-12-26 to Dr. Demo Pal on 31-12-26. If not you, call us.",
+            10_000, out, "Dr. Demo Pal", null, "1234")
+        check("Account credited", "Your a/c XX1234 is credited with INR 100 from demo.pal@invalid. UPI Ref No 123456789002",
+            10_000, into, "demo.pal@invalid", "123456789002", "1234")
+        check("Account update", "Balance: ₹900. ₹100 debited from your account", 10_000, out, "")
+        check("Payment sent", "₹100 sent to a/c XX9999 from your a/c XX1234", 10_000, out, "", null, "1234")
+        check("Transfer", "Demo Pal transferred ₹100 to your account", 10_000, into, "Demo Pal")
+        for ((title, body) in listOf(
+            "Payment failed" to "₹45 to Demo Cafe failed",
+            "Demo Pal requested ₹45" to "Pay before tomorrow",
+            "Get ₹500 cashback" to "When you have paid to a merchant",
+            "Bill due" to "₹450 to be paid to Demo Power",
+            "Loan of ₹50,000" to "Credited to your account in minutes. Apply now",
+            "₹45 to Demo Cafe" to "Your payment is pending",
+            "Autopay" to "₹99 will be debited from your account for Demo Music",
+            "Use 123456 to log in" to "Never share your OTP. ₹45 paid to Demo Cafe",
+            "New feature" to "You can now pay from the app",
+        )) check(AppAlertParser.parse(title, body) == null) { title }
+        check(AppAlertParser.mentionsMoney("Payment failed", "₹45 to Demo Cafe failed"))
+        check(!AppAlertParser.mentionsMoney("Code", "123456 is the OTP for ₹45"))
+        check(!AppAlertParser.mentionsMoney("Hello", "Your statement is ready"))
+        check(AlertSource.ofKey("kotak:EXPENSE:1") == AlertSource.SMS && AlertSource.ofKey("app:gpay:id:a:1") == AlertSource.GOOGLE_PAY)
+        check(AlertSource.ofPackage("com.example.bank") == null)
+    }
+
+    private val Ledger.all get() = snapshot.value.transactions
+
+    private fun exerciseSources(context: Context, name: String) {
+        val now = 1_700_000_000_000L
+        val minute = 60_000L
+        val out = Direction.EXPENSE
+        val app = KotakPayment(5_000, out, "Demo Stall", null, null)
+        val sms = KotakPayment(5_000, out, "DEMO STALL", "723456789001", "1234")
+        fun appKey(slot: String, time: Long, source: AlertSource = AlertSource.KOTAK811, payment: KotakPayment = app) =
+            PaymentAlertListener.key(source, payment, slot, payment.toString(), time)
+        fun fresh(test: (Ledger) -> Unit) {
+            delete(context, name)
+            Ledger.forDatabase(context, name).use(test)
+        }
+
+        // The app, then the SMS, then Google Pay: one entry, named and sorted by the owner in between.
+        fresh { ledger ->
+            val key = appKey("a", now)
+            val id = checkNotNull(ledger.capture(app.copy(counterparty = ""), now, key))
+            val bank = ledger.bankAccount("Bank")
+            check(ledger.completePayment(id, key, Category("Food", "Snacks"), "tea", bank))
+            check(ledger.capture(sms, now + minute, sms.key()) == null)
+            check(ledger.capture(app, now + 2 * minute, appKey("g", now + 2 * minute, AlertSource.GOOGLE_PAY)) == null)
+            val entry = ledger.all.single()
+            check(entry.alerts.size == 3 && entry.suffix == "1234" && !entry.needsReview)
+            check(entry.details.party == "DEMO STALL" && entry.details.note == "tea" && entry.details.time == now)
+            check(entry.details.category == Category("Food", "Snacks") && entry.details.accountId == bank)
+            // The digits and the payee's category were learned from the late SMS, and undo takes both back.
+            val next = sms.copy(reference = "723456789002")
+            check(ledger.capture(next, now + 60 * minute, next.key()) != null)
+            check(!ledger.all.first().needsReview)
+            ledger.delete(ledger.all.first().id)
+            check(ledger.undoPayment(checkNotNull(ledger.beforeSave(key)), key))
+            val undone = ledger.all.single()
+            check(undone.needsCategory && undone.needsAccount && undone.alerts.size == 3 && undone.details.note.isEmpty())
+            check(ledger.snapshot.value.accounts.isEmpty())
+            val third = sms.copy(reference = "723456789003")
+            ledger.capture(third, now + 90 * minute, third.key())
+            check(ledger.all.first().needsCategory && ledger.all.first().needsAccount)
+        }
+
+        // The SMS first, then the app. A repeat of either changes nothing.
+        fresh { ledger ->
+            check(ledger.capture(sms, now, sms.key()) != null)
+            check(ledger.capture(app, now + minute, appKey("a", now + minute)) == null)
+            check(ledger.capture(app, now + minute, appKey("a", now + minute)) == null)
+            check(ledger.capture(app, now + 2 * minute, appKey("a", now + 2 * minute)) == null)
+            check(ledger.capture(sms, now, sms.key()) == null)
+            check(ledger.all.single().alerts.size == 2 && ledger.all.single().details.party == "DEMO STALL")
+        }
+
+        // Two equal payments stay two, whatever order the alerts take.
+        fresh { ledger ->
+            val second = sms.copy(reference = "723456789002")
+            check(ledger.capture(app, now, appKey("a", now)) != null)
+            check(ledger.capture(app, now + minute, appKey("b", now + minute)) != null)
+            check(ledger.capture(sms, now + 1, sms.key()) == null)
+            check(ledger.capture(second, now + minute + 1, second.key()) == null)
+            check(ledger.all.size == 2 && ledger.all.all { it.alerts.size == 2 })
+            val third = sms.copy(reference = "723456789003")
+            check(ledger.capture(third, now + minute + 2, third.key()) != null)
+        }
+
+        // Equal amounts to different people are matched by name first.
+        fresh { ledger ->
+            val other = app.copy(counterparty = "Other Person")
+            ledger.capture(app, now, appKey("a", now))
+            ledger.capture(other, now + minute, appKey("b", now + minute, payment = other))
+            val late = sms.copy(counterparty = "OTHER PERSON KUMAR", reference = "723456789002")
+            check(ledger.capture(late, now + 2, late.key()) == null)
+            check(ledger.capture(sms, now + minute, sms.key()) == null)
+            check(ledger.all.all { it.details.party == "Other Person" == it.alerts.any { alert -> alert.reference == late.reference } })
+        }
+
+        // Not the same payment: direction, amount, account, bank reference, or too long ago.
+        fresh { ledger ->
+            val known = app.copy(reference = "723456789009", accountSuffix = "9999")
+            ledger.capture(known, now, appKey("a", now, payment = known))
+            ledger.capture(app.copy(amount = 7_000), now, appKey("c", now))
+            for ((index, different) in listOf(
+                sms.copy(accountSuffix = null), sms.copy(reference = "723456789009".reversed(), accountSuffix = "1234"),
+                sms.copy(direction = Direction.INCOME), sms.copy(amount = 5_001, reference = "723456789006"),
+            ).withIndex()) check(ledger.capture(different, now + 1, different.key()) != null) { "Matched wrongly: $index" }
+            val late = sms.copy(amount = 7_000, reference = "723456789005")
+            check(ledger.capture(late, now + 16 * minute, late.key()) != null)
+            // The bank's reference settles it, even hours later.
+            val same = known.copy(counterparty = "DEMO STALL")
+            check(ledger.capture(same, now + 300 * minute, same.key()) == null)
+        }
+
+        // Deleted or moved to a friend before the second alert: it does not come back, and nothing else is swallowed.
+        fresh { ledger ->
+            val key = appKey("a", now)
+            ledger.delete(checkNotNull(ledger.capture(app, now, key)))
+            check(ledger.capture(sms, now + minute, sms.key()) == null && ledger.all.isEmpty())
+            val second = sms.copy(reference = "723456789002")
+            val id = checkNotNull(ledger.capture(second, now + 2 * minute, second.key()))
+            val bank = ledger.bankAccount("Bank")
+            check(ledger.completeAsTransfer(id, second.key(), bank, "Demo Pal", AccountType.DEBT, "lent"))
+            val moved = ledger.all.single().details
+            check(ledger.capture(app, now + 3 * minute, appKey("b", now + 3 * minute)) == null)
+            check(ledger.all.single().details == moved && ledger.all.single().alerts.size == 2)
+        }
+
+        // With one known bank account an app alert needs no account; digits never seen before ask again.
+        fresh { ledger ->
+            val id = checkNotNull(ledger.capture(sms, now, sms.key()))
+            check(ledger.completePayment(id, sms.key(), Category("Food"), "", ledger.bankAccount("Bank")))
+            check(ledger.capture(app, now + 60 * minute, appKey("a", now + 60 * minute)) != null)
+            check(!ledger.all.first().needsReview)
+            val other = sms.copy(accountSuffix = "5678", reference = "723456789002")
+            check(ledger.capture(other, now + 61 * minute, other.key()) == null)
+            check(ledger.all.first().needsAccount && ledger.all.first().details.category == Category("Food"))
+            ledger.assignAccount(ledger.all.first().id, ledger.bankAccount("Second bank"), rememberKotak = true)
+            ledger.capture(app, now + 120 * minute, appKey("b", now + 120 * minute))
+            check(ledger.all.first().needsAccount)
+        }
+    }
+
+    private fun exerciseQuickAdd(context: Context, name: String) {
+        val now = 1_700_000_000_000L
+        val minute = 60_000L
+        val hand = KotakPayment(4_500, Direction.EXPENSE, "", null, null)
+        val sms = KotakPayment(4_500, Direction.EXPENSE, "DEMO CAFE", "823456789001", "1234")
+        fun key(id: String) = "app:hand:$id"
+        for (cash in listOf(false, true)) {
+            delete(context, name)
+            Ledger.forDatabase(context, name).use { ledger ->
+                val own = if (cash) ledger.cashAccount() else ledger.bankAccount("Bank")
+                check(!cash || ledger.cashAccount() == own)
+                val id = checkNotNull(ledger.capture(hand, now, key("a"), own))
+                check(ledger.completePayment(id, key("a"), Category("Food"), "chai", null))
+                // Typed twice on purpose means two payments.
+                check(ledger.capture(hand, now + 1, key("b"), own) != null)
+                // The late SMS belongs to a typed bank payment, but never to cash.
+                check((ledger.capture(sms, now + minute, sms.key()) == null) == !cash)
+                check(ledger.all.size == if (cash) 3 else 2)
+                val typed = ledger.all.first { it.id == id }
+                check(typed.details.accountId == own && typed.details.note == "chai" && typed.details.category == Category("Food"))
+            }
+        }
+        // Typed by mistake and deleted: the real payment must still be recorded.
+        delete(context, name)
+        Ledger.forDatabase(context, name).use { ledger ->
+            ledger.delete(checkNotNull(ledger.capture(hand, now, key("a"), ledger.bankAccount("Bank"))))
+            check(ledger.capture(sms, now + minute, sms.key()) != null)
+        }
+        // Paid from M³: either it or the SMS can come first.
+        for (smsFirst in listOf(true, false)) {
+            delete(context, name)
+            Ledger.forDatabase(context, name).use { ledger ->
+                val paid = hand.copy(counterparty = "Demo Cafe & Co")
+                val alerts = listOf(Triple(sms, now + minute, sms.key()), Triple(paid, now, "app:pay:$now"))
+                for ((payment, time, alertKey) in if (smsFirst) alerts else alerts.reversed()) ledger.capture(payment, time, alertKey)
+                check(ledger.all.single().alerts.size == 2)
+            }
+        }
+        check(QuickAddWidget.views(context, 46_500).layoutId != 0)
+    }
+
+    private fun exercisePayLinks() {
+        val open = checkNotNull(UpiLink.parse("upi://pay?pa=demo.cafe@invalid&pn=Demo%20Cafe&mc=5814&cu=INR"))
+        check(open.payee == "demo.cafe@invalid" && open.name == "Demo Cafe" && open.paise == null && open.amountGoesAlong)
+        check(open.withAmount(4_505).toString() == "upi://pay?pa=demo.cafe@invalid&pn=Demo%20Cafe&mc=5814&cu=INR&am=45.05")
+        val empty = checkNotNull(UpiLink.parse("upi://pay?pa=demo@invalid&am=&pn=A%26B"))
+        check(empty.name == "A&B" && empty.withAmount(10_000).toString() == "upi://pay?pa=demo@invalid&pn=A%26B&am=100.00&cu=INR")
+        check(checkNotNull(UpiLink.parse("upi://pay?pa=demo@invalid&am=0")).withAmount(100).toString() == "upi://pay?pa=demo@invalid&am=1.00&cu=INR")
+        // An amount set by the shop, or a signed code, is passed on untouched.
+        for (text in listOf("UPI://pay?PA=demo@invalid&am=12.5&tr=X1", "upi://pay?pa=demo@invalid&sign=abc%2B1")) {
+            check(checkNotNull(UpiLink.parse(text)).withAmount(9_900).toString() == text)
+        }
+        check(!checkNotNull(UpiLink.parse("upi://pay?pa=demo@invalid&sign=abc")).amountGoesAlong)
+        for (text in listOf("https://pay?pa=demo@invalid", "upi://mandate?pa=demo@invalid", "upi://pay?pn=Demo", "upi://pay?pa=demo", "",
+            "upi://pay?pa=demo@invalid&am=-5", "upi://pay?pa=demo@invalid&am=abc", "upi://pay?pa=demo@invalid&cu=USD", "upi:pay")) {
+            check(UpiLink.parse(text) == null) { text }
+        }
+
+        fun outcome(vararg extras: Pair<String, String>): Pair<UpiOutcome, String?> {
+            val answer = UpiOutcome.answer(Intent().apply { for ((name, value) in extras) putExtra(name, value) })
+            return UpiOutcome.of(answer) to UpiOutcome.reference(answer)
+        }
+        check(outcome("response" to "txnId=ABC&responseCode=00&Status=SUCCESS&txnRef=1&ApprovalRefNo=823456789001") ==
+            (UpiOutcome.PAID to "823456789001"))
+        check(outcome("tezResponse" to """{"Status":"SUCCESS","txnId":"ABC"}""") == (UpiOutcome.PAID to null))
+        check(outcome("Status" to "FAILURE").first == UpiOutcome.FAILED)
+        check(outcome("Status" to "SUBMITTED").first == UpiOutcome.UNKNOWN && outcome().first == UpiOutcome.UNKNOWN)
+        check(UpiOutcome.of(UpiOutcome.answer(null)) == UpiOutcome.UNKNOWN)
+    }
+
+    /** Codes drawn into a fake camera frame: off centre, turned, white on black, and none at all. */
+    private fun exerciseScanner() {
+        val link = "upi://pay?pa=demo@invalid&pn=Demo%20Cafe&mc=5814&tr=ABCDEF123456&cu=INR"
+        val code = QRCodeWriter().encode(link, BarcodeFormat.QR_CODE, 330, 330)
+        val width = 1280
+        val height = 720
+        fun frame(inverted: Boolean, turned: Boolean): ByteArray {
+            val (dark, pale) = if (inverted) 215 to 30 else 30 to 215
+            val bytes = ByteArray(width * height * 3 / 2) { pale.toByte() }
+            for (y in 0 until 330) for (x in 0 until 330) {
+                if (if (turned) code[y, 329 - x] else code[x, y]) bytes[(y + 210) * width + x + 640] = dark.toByte()
+            }
+            return bytes
+        }
+        for (inverted in listOf(false, true)) for (turned in listOf(false, true)) {
+            check(QrReader.read(frame(inverted, turned), width, height) == link) { "inverted $inverted, turned $turned" }
+        }
+        check(QrReader.read(ByteArray(width * height * 3 / 2) { 90 }, width, height) == null)
+        check(QrReader.read(ByteArray(10), width, height) == null)
     }
 
     private fun exerciseBackup(context: Context, name: String) {

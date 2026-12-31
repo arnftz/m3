@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
 import java.io.File
 import java.time.LocalDate
+import kotlin.math.abs
 
 internal class Ledger private constructor(
     context: Context,
@@ -29,6 +30,7 @@ internal class Ledger private constructor(
     private val mutableSnapshot = MutableStateFlow(LedgerSnapshot())
     val snapshot = mutableSnapshot.asStateFlow()
     private var loaded = false
+    private var onChange: (() -> Unit)? = null
 
     // Runs before the database is first opened.
     init {
@@ -53,12 +55,19 @@ internal class Ledger private constructor(
         upgradeToDetails(db)
         upgradeToNotes(db)
         upgradeToPayees(db)
+        upgradeToSources(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) upgradeToDetails(db)
         if (oldVersion < 3) upgradeToNotes(db)
         if (oldVersion < 4) upgradeToPayees(db)
+        if (oldVersion < 5) upgradeToSources(db)
+    }
+
+    /** `payment` is the first alert's key on every later alert about the same payment. */
+    private fun upgradeToSources(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE sms_sources ADD COLUMN payment TEXT")
     }
 
     private fun upgradeToPayees(db: SQLiteDatabase) {
@@ -196,29 +205,154 @@ internal class Ledger private constructor(
         savedId
     }
 
-    /** Returns the new entry's id, or null when this alert was already recorded. */
+    /**
+     * Returns the new entry's id, or null when the payment was already recorded. The SMS, Kotak811 and Google Pay
+     * can each report the same payment; the later ones only fill in what the first left out.
+     */
     @Synchronized
-    fun capture(payment: KotakPayment, time: Long, key: String): Long? = write { db ->
-        val existing = db.queryRows("SELECT 1 FROM sms_sources WHERE sms_key = ?", arrayOf(key)) { getInt(0) }
-        if (existing.isNotEmpty()) return@write null
-        val account = db.queryRows(
-            """SELECT a.id FROM kotak_accounts k JOIN accounts a ON a.id = k.account_id
-                WHERE k.suffix = ? AND a.archived = 0""",
-            arrayOf(payment.accountSuffix.orEmpty()),
-        ) { getLong(0) }.firstOrNull()
+    fun capture(payment: KotakPayment, time: Long, key: String, accountId: Long? = null): Long? = write { db ->
+        if (alreadyHeard(db, key, time)) return@write null
+        val source = contentValuesOf("sms_key" to key, "reference" to payment.reference, "suffix" to payment.accountSuffix,
+            "direction" to payment.direction.name, "received_at" to time, "paise" to payment.amount)
+        val known = if (AlertSource.ofKey(key) == AlertSource.HAND) null else knownPayment(db, payment, time, key)
+        if (known != null) {
+            source.put("payment", known.payment)
+            source.put("entry_id", known.entryId)
+            db.insertOrThrow("sms_sources", null, source)
+            // The entry can be gone; the alert is still kept so the payment does not come back.
+            snapshot.value.transactions.firstOrNull { it.id == known.entryId }?.let { addMissing(db, it, payment, key, time) }
+            return@write null
+        }
         // Money to a friend or savings is only suggested, so it stays unfinished until the owner says so.
         val category = if (payeeAccount(db, payment.counterparty) != null) Category()
         else learnedCategory(db, payment.counterparty, payment.direction)
+        val account = accountId ?: suffixAccount(db, payment.accountSuffix.orEmpty())
+            ?: if (payment.accountSuffix == null && AlertSource.ofKey(key) != AlertSource.SMS) onlyBank(db) else null
         val entry = EntryDetails(payment.amount, payment.direction, payment.counterparty, category, time, account)
         val id = db.insertOrThrow("entries", null, entry.values())
-        db.insertOrThrow(
-            "sms_sources", null,
-            contentValuesOf("sms_key" to key, "entry_id" to id, "reference" to payment.reference,
-                "suffix" to payment.accountSuffix, "direction" to payment.direction.name, "received_at" to time,
-                "paise" to payment.amount),
-        )
+        source.put("entry_id", id)
+        db.insertOrThrow("sms_sources", null, source)
         id
     }
+
+    /** An app can post the same notification again with a new time, for example after changing its icon. */
+    private fun alreadyHeard(db: SQLiteDatabase, key: String, time: Long): Boolean {
+        if (db.queryRows("SELECT 1 FROM sms_sources WHERE sms_key = ?", arrayOf(key)) { getInt(0) }.isNotEmpty()) return true
+        val app = AlertSource.ofKey(key)
+        if (app == AlertSource.SMS || !key.startsWith("${app.prefix}id:")) return false
+        val same = key.substringBeforeLast(':') + ":"
+        return db.queryRows(
+            "SELECT 1 FROM sms_sources WHERE substr(sms_key, 1, ${same.length}) = ? AND abs(received_at - $time) <= $REPEAT_MILLIS",
+            arrayOf(same),
+        ) { getInt(0) }.isNotEmpty()
+    }
+
+    private class Heard(
+        val key: String, val payment: String, val entryId: Long?, val reference: String?, val suffix: String?,
+        val paise: Long?, val time: Long, val party: String, val cash: Boolean,
+    )
+
+    /**
+     * The payment this alert repeats, if another source already reported it. A source reports each payment once, so
+     * two equal payments stay two entries, and an alert that matches several goes to the likeliest one.
+     */
+    private fun knownPayment(db: SQLiteDatabase, payment: KotakPayment, time: Long, key: String): Heard? {
+        val source = AlertSource.ofKey(key)
+        val name = counterpartyKey(payment.counterparty)
+        val groups = db.queryRows(
+            """SELECT s.sms_key, coalesce(s.payment, s.sms_key), s.entry_id, s.reference, s.suffix, coalesce(s.paise, e.paise), s.received_at,
+                    coalesce(e.party, ''), coalesce(a.type, '') FROM sms_sources s
+                LEFT JOIN entries e ON e.id = s.entry_id LEFT JOIN accounts a ON a.id = e.account_id
+                WHERE s.direction = ? AND (abs(s.received_at - $time) <= 2 * $MATCH_MILLIS OR s.reference = ?)""",
+            arrayOf(payment.direction.name, payment.reference.orEmpty()),
+        ) {
+            Heard(getString(0), getString(1), nullableLong(2), getString(3), getString(4), nullableLong(5), getLong(6),
+                counterpartyKey(getString(7)), getString(8) == AccountType.CASH.name)
+        }.groupBy { it.payment }.values.filter { alerts ->
+            alerts.none { AlertSource.ofKey(it.key) == source } && alerts.any { it.paise == payment.amount } &&
+                // Cash never reaches the bank, and something typed by mistake and deleted was not a payment.
+                alerts.none { it.cash } && !alerts.all { it.entryId == null && AlertSource.ofKey(it.key) == AlertSource.HAND }
+        }
+        groups.firstOrNull { alerts -> payment.reference != null && alerts.any { it.reference == payment.reference } }
+            ?.let { return it.first() }
+
+        fun distance(alerts: List<Heard>) = alerts.minOf { abs(it.time - time) }
+        return groups.filter { alerts ->
+            val otherName = name.isNotEmpty() && alerts.first().party.isNotEmpty() && !sameName(name, alerts.first().party)
+            alerts.none { differs(it.reference, payment.reference, bankOnly = true) || differs(it.suffix, payment.accountSuffix) } &&
+                distance(alerts) <= if (otherName) OTHER_NAME_MILLIS else MATCH_MILLIS
+        }.minWithOrNull(
+            compareBy({ alerts -> name.isEmpty() || !sameName(name, alerts.first().party) }, { distance(it) }),
+        )?.first()
+    }
+
+    /** Only the bank's 12-digit numbers can be compared; the apps also use ids of their own. */
+    private fun differs(one: String?, other: String?, bankOnly: Boolean = false): Boolean =
+        one != null && other != null && one != other && (!bankOnly || one.length == 12 && other.length == 12)
+
+    private fun sameName(one: String, other: String): Boolean {
+        fun words(name: String) = name.split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length > 2 }.toSet()
+        return one == other || words(one).any { it in words(other) }
+    }
+
+    /** Fills blanks from a later alert, leaving everything the first alert or the owner already set. */
+    private fun addMissing(db: SQLiteDatabase, entry: Transaction, payment: KotakPayment, key: String, time: Long) {
+        val transfer = entry.details.direction == Direction.TRANSFER
+        val undoKey = entry.alerts.firstOrNull { it.key in undos }?.key
+        var undo = undoKey?.let(undos::getValue)
+        var details = entry.details
+        if (details.party.isBlank() && payment.counterparty.isNotBlank()) {
+            val party = payment.counterparty.trim()
+            details = details.copy(party = party)
+            undo = undo?.copy(
+                before = undo.before.copy(details = undo.before.details.copy(party = party)),
+                category = learnedCategory(db, party, payment.direction).takeIf { it.name.isNotBlank() },
+                payee = payeeAccount(db, party),
+            )
+            if (!transfer && details.category.name.isNotBlank()) rememberSpending(db, details)
+            else if (!transfer && payeeAccount(db, party) == null) {
+                details = details.copy(category = learnedCategory(db, party, payment.direction))
+            }
+        }
+        val suffix = payment.accountSuffix
+        if (suffix != null && !transfer && entry.suffix == null) {
+            val mapped = suffixAccount(db, suffix)
+            val chosen = details.accountId
+            when {
+                mapped != null -> details = details.copy(accountId = chosen ?: mapped)
+                // Nothing to learn from, or the owner picked the account by hand.
+                chosen == null || entry.alerts.any { AlertSource.ofKey(it.key) == AlertSource.HAND } -> Unit
+                // The first account ever: the owner named it for this payment, so these are its digits.
+                db.queryRows("SELECT 1 FROM kotak_accounts LIMIT 1") { getInt(0) }.isEmpty() -> {
+                    val assigned = db.queryRows(
+                        """SELECT id FROM entries WHERE account_id IS NULL AND direction <> 'TRANSFER'
+                            AND id IN (SELECT entry_id FROM sms_sources WHERE suffix = ?)""",
+                        arrayOf(suffix),
+                    ) { getLong(0) }
+                    undo = undo?.copy(suffix = suffix, suffixAccount = null, mappedTo = chosen, assigned = assigned)
+                    mapSuffix(db, suffix, chosen)
+                }
+                // Digits never seen before may be another account, so ask instead of guessing.
+                else -> details = details.copy(accountId = null)
+            }
+        }
+        if (details != entry.details) db.update("entries", details.values(), "id = ?", arrayOf(entry.id.toString()))
+        if (undoKey != null && undo != null) {
+            val added = SmsSource(key, payment.reference, suffix, payment.direction, time, payment.amount)
+            undos[undoKey] = undo.copy(before = undo.before.copy(alerts = undo.before.alerts + added))
+        }
+    }
+
+    private fun suffixAccount(db: SQLiteDatabase, suffix: String): Long? = db.queryRows(
+        """SELECT a.id FROM kotak_accounts k JOIN accounts a ON a.id = k.account_id
+            WHERE k.suffix = ? AND a.archived = 0""",
+        arrayOf(suffix),
+    ) { getLong(0) }.firstOrNull()
+
+    /** App notifications rarely name the account. With a single bank account there is nothing to ask. */
+    private fun onlyBank(db: SQLiteDatabase): Long? = db.queryRows(
+        """SELECT id, id IN (SELECT account_id FROM kotak_accounts) FROM accounts WHERE archived = 0 AND type = 'BANK'""",
+    ) { getLong(0) to (getInt(1) != 0) }.singleOrNull()?.takeIf { it.second }?.first
 
     /**
      * Applies the popup's choices. Row ids can be reused, so the alert key must still belong to the entry.
@@ -230,7 +364,7 @@ internal class Ledger private constructor(
         require(category.name.isNotBlank())
         require(accountId == null || snapshot.value.accounts.any { it.id == accountId })
         val details = entry.details.copy(category = category, note = note, accountId = accountId ?: entry.details.accountId)
-        val suffix = entry.alerts.first { it.key == key }.suffix
+        val suffix = entry.suffix
         val mapping = suffix.takeIf { accountId != null && entry.details.accountId == null }
         val undo = undos[key] ?: undoState(db, entry, mapping, accountId)
         db.update("entries", details.values(), "id = ?", arrayOf(id.toString()))
@@ -259,7 +393,7 @@ internal class Ledger private constructor(
             "${existing?.name} is already a ${existing?.type?.label?.lowercase()} account. Use another name."
         }
         require(existing?.id != bankAccountId) { "Choose a different bank account." }
-        val suffix = entry.alerts.first { it.key == key }.suffix
+        val suffix = entry.suffix
         val mapping = suffix.takeIf { entry.details.accountId == null }
         var undo = undos[key] ?: undoState(db, entry, mapping, bankAccountId)
         val other = existing?.id ?: db.insertOrThrow("accounts", null,
@@ -300,8 +434,9 @@ internal class Ledger private constructor(
      * no longer has exactly the alerts it had, or this process no longer knows what was saved.
      */
     @Synchronized
-    fun undoPayment(before: Transaction, key: String): Boolean = write { db ->
-        val undo = undos[key]?.takeIf { it.before.id == before.id } ?: return@write false
+    fun undoPayment(shown: Transaction, key: String): Boolean = write { db ->
+        val undo = undos[key]?.takeIf { it.before.id == shown.id } ?: return@write false
+        val before = undo.before
         val current = snapshot.value.transactions.firstOrNull { it.id == before.id } ?: return@write false
         val keys = current.alerts.map { it.key }
         if (key !in keys || keys.toSet() != before.alerts.map { it.key }.toSet()) return@write false
@@ -421,6 +556,7 @@ internal class Ledger private constructor(
             moveDatabaseFiles(database, databaseFile)
             check(receipts.renameTo(receiptFiles))
             refresh()
+            onChange?.invoke()
             check(restoring.delete())
         } catch (failure: Throwable) {
             close()
@@ -522,8 +658,7 @@ internal class Ledger private constructor(
         require(entry.details.direction != Direction.TRANSFER)
         require(snapshot.value.accounts.any { it.id == accountId && !it.archived })
         db.update("entries", contentValuesOf("account_id" to accountId), "id = ?", arrayOf(id.toString()))
-        val alert = entry.alerts.singleOrNull()
-        if (alert != null && rememberKotak) mapSuffix(db, alert.suffix.orEmpty(), accountId)
+        if (entry.alerts.isNotEmpty() && rememberKotak) mapSuffix(db, entry.suffix.orEmpty(), accountId)
     }
 
     @Synchronized
@@ -566,6 +701,17 @@ internal class Ledger private constructor(
         return find() ?: run {
             saveAccount(null, name, AccountType.BANK, null, null)
             checkNotNull(find()).also { createdAccounts += it }
+        }
+    }
+
+    @Synchronized
+    fun cashAccount(): Long {
+        fun find() = snapshot.value.accounts.firstOrNull { it.type == AccountType.CASH && !it.archived }?.id
+        ensureLoaded()
+        return find() ?: run {
+            val taken = snapshot.value.accounts.any { it.name.equals("Cash", ignoreCase = true) }
+            saveAccount(null, if (taken) "Cash in hand" else "Cash", AccountType.CASH, null, null)
+            checkNotNull(find())
         }
     }
 
@@ -645,6 +791,7 @@ internal class Ledger private constructor(
             db.endTransaction()
         }
         refresh()
+        onChange?.invoke()
         return result
     }
 
@@ -660,14 +807,21 @@ internal class Ledger private constructor(
     )
 
     companion object {
-        const val SCHEMA = 4
+        const val SCHEMA = 5
+        private const val REPEAT_MILLIS = 2 * 60 * 1000L
+        private const val MATCH_MILLIS = 15 * 60 * 1000L
+        private const val OTHER_NAME_MILLIS = 3 * 60 * 1000L
         private val databaseSuffixes = listOf("", "-journal", "-wal", "-shm")
 
         @Volatile private var instance: Ledger? = null
 
         fun of(context: Context): Ledger = instance ?: synchronized(this) {
             instance ?: Ledger(context, "ledger.db", File(context.applicationContext.filesDir, "receipts"))
-                .also { instance = it }
+                .also {
+                    val app = context.applicationContext
+                    it.onChange = { QuickAddWidget.refresh(app) }
+                    instance = it
+                }
         }
 
         /** A separate database with its own receipt folder, so it can never touch the real ones. */

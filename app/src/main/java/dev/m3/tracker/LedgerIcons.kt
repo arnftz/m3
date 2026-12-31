@@ -38,6 +38,7 @@ internal object LedgerIcons {
     val Accounts = icon("accounts", "M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7l12-4v4M17 13.5h.01")
     val Calendar = icon("calendar", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4")
     val Search = icon("search", "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4", 2f)
+    val Scan = icon("scan", "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16", 2f)
     val Add = icon("add", "M12 5v14M5 12h14", 2.4f)
     val Close = icon("close", "M6 6l12 12M18 6 6 18", 2.2f)
     val Left = icon("left", "M15 6l-6 6 6 6", 2.2f)

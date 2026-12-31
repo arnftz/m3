@@ -31,7 +31,7 @@ internal object KotakParser {
     private val sender = Regex("""(?:[A-Z]{2}-)?KOTAK[BD](?:-[A-Z])?""", RegexOption.IGNORE_CASE)
     private val rail = Regex("""\b(?:UPI|IMPS|NEFT)\b""", RegexOption.IGNORE_CASE)
     private val account = Regex("""\b(?:a/?c|acct|account)\b|\bfrom\s+X{2,}\d{4}\b""", RegexOption.IGNORE_CASE)
-    private val accountSuffix = Regex(
+    val accountSuffix = Regex(
         """(?:\b(?:a/?c|acct|account)\b\s*(?:no\.?\s*)?[X*•-]*\s*|\bfrom\s+X{2,})(\d{4})(?!\d)""",
         RegexOption.IGNORE_CASE,
     )
@@ -39,11 +39,11 @@ internal object KotakParser {
         """\b(?:otp|failed|declined|unsuccessful|collect request|payment request|mandate created|will\s+(?:not\s+)?be|is\s+(?:scheduled|due))\b""",
         RegexOption.IGNORE_CASE,
     )
-    private val reference = Regex(
+    val reference = Regex(
         """\b(?:upi\s+)?(?:ref(?:erence)?\.?\s*(?:txn\s+id|no\.?|id)?|utr|rrn)\s*[:#-]?\s*(\d{8,22})\b""",
         RegexOption.IGNORE_CASE,
     )
-    private const val MONEY = """(?:Rs\.?|INR|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)"""
+    const val MONEY = """(?:Rs\.?|INR|₹)\s*([0-9][0-9,]*(?:\.[0-9]{1,2})?)(?!\d|\.\d)"""
     private val amount = Regex(MONEY, RegexOption.IGNORE_CASE)
     private val debit = Regex("""\b(?:debited|debit ho gaye|paid|sent)\b""", RegexOption.IGNORE_CASE)
     private val credit = Regex(

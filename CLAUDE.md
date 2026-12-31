@@ -6,9 +6,9 @@ M³ is a personal Android money tracker for India. The everyday workflow should 
 
 When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
 
-## Status (31 December 2026, version 0.4.0)
+## Status (31 December 2026, version 0.7.0)
 
-Built and tested on the emulator; 0.4.0 still has to be installed on the owner's phone and confirmed with a real payment.
+0.4.0 was installed on the owner's phone on 31 December 2026 with its data intact. The popup still has to be confirmed with a real payment.
 
 **Popup.** Every new payment opens a card, including repeat payees. `PaymentOverlay` shows it as a floating window (`TYPE_APPLICATION_OVERLAY`), because OxygenOS blocks activities started from the background even with "display over other apps". Dialogs and dropdowns cannot open from that window. Apps such as Google Pay can hide floating windows, so the card may only appear after leaving them. `PaymentPrompt` also posts a notification, removed once the card has focus. `PaymentPopupActivity` shows the same card from the notification or a Sort button. `PaymentCard.kt` is the card: one tap saves, then Undo, and it closes itself after five seconds.
 
@@ -21,6 +21,26 @@ Built and tested on the emulator; 0.4.0 still has to be installed on the owner's
 The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
 
 Next: budgets (after January gives a baseline), splitting a payment (`sms_sources.paise` keeps the original amount for this), checking the balance against the bank, then savings goals, refunds and recurring payments.
+
+## Payments from app notifications (0.5.0, wording still to be confirmed)
+
+M³ reads Google Pay and Kotak811 notifications as well as SMS, because the owner finds the 811 ones faster.
+
+- `PaymentAlertListener` is a `NotificationListenerService`. It drops every package except `com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge` and `com.google.android.apps.nbu.paisa.user` before reading any text. The owner turns on notification access; Home and Accounts link to it. `PaymentInbox` is the single worker for SMS and app alerts.
+- `AppAlertParser` in `AppAlerts.kt` was written against made-up wording. No real 811 or Google Pay notification has been seen yet: check it against the first real one, with names and numbers masked. Alerts that mention an amount but cannot be read are kept in `noBackupFilesDir/unread-alerts.json` (last 20, no OTPs) and listed in Accounts.
+- On the owner's phone, Google Pay's "Google Pay" channel (`default`) was off, so nothing arrives from it. Very small payments may produce no alert at all.
+- One payment stays one entry. `Ledger.capture` matches an alert to one already heard from another source: same amount and direction, no conflicting account digits or 12-digit reference, within 15 minutes (3 if the names share no word). An equal reference always matches. A source reports each payment once, so equal payments stay separate. `sms_sources.payment` groups the alerts of one payment, also after its entry is deleted. Later alerts only fill in blanks and never open a second popup.
+- An app alert without account digits goes to the only bank account if it already has known digits. If the SMS then brings unknown digits, the account is cleared for review.
+- To test on the owner's phone without touching their ledger, build a copy with another `applicationId` and run `LedgerUpgradeTest` there. The phone asks to approve each install.
+
+## Quick add, scan and pay from M³ (0.7.0)
+
+- `QuickAddWidget` shows today's spending with scan and add buttons, or only the add button when small. It redraws after every ledger write and every 30 minutes. `QuickAddActivity` asks for an amount and account, saves the entry, then shows the normal `PaymentCard`.
+- Quick add entries have a source row with key `app:hand:<uuid>`. They are never matched to an earlier alert, but a later SMS or app alert can attach to them. Cash entries never match an alert, and a deleted quick add does not hide the real payment.
+- `PayActivity` opens `upi://pay` links, asks for the amount and starts Google Pay or Kotak811, which ask for the PIN. It records the payment (`app:pay:<time>`) only when the app reports success or the owner says it went through. Signed codes and fixed amounts are passed on unchanged. A checkout started by another app is handed straight to the payment app with its result forwarded.
+- `ScanActivity` reads QR codes with the phone's camera and ZXing (`com.google.zxing:core`), in memory only, and opens UPI ones in `PayActivity`. Home and the widget have a scan button; the widget hides it when narrow.
+- Google Pay and Kotak811 both open from M³ on the owner's phone. Whether every shop or person can be paid this way is still unknown: some apps refuse links to personal UPI IDs.
+- Never use a plausible UPI ID in a manual test on a real phone: a made-up one can belong to somebody. Use one that cannot exist, and never start a payment app with it.
 
 ## Next milestone (built, kept for its rules)
 
@@ -40,11 +60,13 @@ Start with an Android notification channel and direct actions. A high-importance
 
 ## Current implementation
 
-Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.4.0` (code 5), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.7.0` (code 8), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
 
 | File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
 | --- | --- |
 | `KotakSmsReceiver.kt` | Receives new telephony SMS broadcasts, reassembles parts, parses them, and saves on a single worker. |
+| `PaymentAlertListener.kt`, `AppAlerts.kt`, `AppAlertsSection.kt` | Google Pay and Kotak811 notifications: listener, parser, and the Accounts section. |
+| `QuickAdd.kt`, `ScanActivity.kt`, `QuickAddWidget.kt`, `UpiLink.kt` | Quick add, scan and pay screens, the home screen widget, and UPI link and answer parsing. |
 | `KotakParser.kt` | Parses supported Kotak UPI debit/credit templates, amounts, payees, references, and masked account suffixes. |
 | `Ledger.kt` and `LedgerModels.kt` | Database migration, CRUD, learned category and account mappings, review flags, transfers, and account balances. |
 | `TransactionScreen.kt` | App shell: bottom bar, shared month, permissions, and routes to sheets. |
@@ -55,9 +77,9 @@ Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLi
 
 ### Data and behavior to preserve
 
-- `ledger.db` schema version 4 migrates versions 1 to 3 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, `receipts`, and `payee_accounts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
+- `ledger.db` schema version 5 migrates versions 1 to 4 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, `receipts`, and `payee_accounts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
 - `categories` remembers the last explicit category and subcategory for a normalized payee and direction. Editing an older entry’s notes or other unrelated details preserves the newer learned rule. An unknown category or unknown SMS account can independently put a record into review.
-- Account mappings use the masked bank suffix. Confirming a mapping can resolve other matching pending records. Alerts with no suffix are routed only if the owner has explicitly selected a default. Accounts can have dated opening balances.
+- Account mappings use the masked bank suffix. Confirming a mapping can resolve other matching pending records. SMS alerts with no suffix are routed only if the owner has explicitly selected a default. Accounts can have dated opening balances.
 - `sms_sources` keeps parsed source metadata and a unique deduplication key. A reference-based key incorporates direction so opposite legs can share a reference. Without a reference the receiver uses the SMS timestamp and a hash. Deleted or merged records retain the source key needed to avoid replay. Raw SMS bodies, receipts, and actual transaction data belong on-device.
 - A captured debit or credit can be converted into a transfer. The owner chose to link an optional matching opposite-direction alert manually, during conversion or later. Both source references are preserved. Transfers affect both account balances once and are excluded from income and expense totals.
 - Accounts, editable details, notes, free-form tags, receipt images, manual transfers, and basic monthly cash flow already exist. Budgets and longer period reports are later work.

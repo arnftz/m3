@@ -54,6 +54,7 @@ internal fun HomeScreen(
     today: LocalDate,
     setup: SetupStep?,
     onMonth: (YearMonth) -> Unit,
+    onScan: () -> Unit,
     onSearch: () -> Unit,
     onSort: () -> Unit,
     onOpen: (Transaction) -> Unit,
@@ -74,6 +75,7 @@ internal fun HomeScreen(
             Column {
                 Row {
                     MonthSwitcher(month, today, onMonth, Modifier.weight(1f))
+                    IconButton(onClick = onScan) { Icon(LedgerIcons.Scan, "Scan and pay") }
                     IconButton(onClick = onSearch) { Icon(LedgerIcons.Search, "Search payments") }
                 }
                 FitText(inr(summary.spent), MaterialTheme.typography.displayLarge)

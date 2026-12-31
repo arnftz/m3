@@ -56,6 +56,8 @@ internal data class Transaction(
     val alerts: List<SmsSource>,
     val receipts: List<Receipt>,
 ) {
+    /** The owner's own account digits, from whichever alert gave them. */
+    val suffix: String? get() = alerts.firstNotNullOfOrNull { it.suffix }
     val needsCategory: Boolean get() = details.direction != Direction.TRANSFER && details.category.name.isBlank()
     val needsAccount: Boolean get() = details.accountId == null && alerts.isNotEmpty()
     val needsReview: Boolean get() = needsCategory || needsAccount

@@ -245,7 +245,7 @@ internal fun DetailsSheet(
         if (details.tags.isNotEmpty()) Text(details.tags.joinToString(", "))
         if (entry.alerts.isEmpty()) Text("Added by hand", style = MaterialTheme.typography.bodySmall)
         else for (alert in entry.alerts) {
-            val metadata = listOfNotNull("Kotak UPI SMS", alert.direction.label,
+            val metadata = listOfNotNull(AlertSource.ofKey(alert.key).label, alert.direction.label,
                 alert.suffix?.let { "••$it" }, alert.reference?.let { "Ref $it" })
             Text(metadata.joinToString(", "), style = MaterialTheme.typography.bodySmall)
         }
@@ -260,7 +260,7 @@ internal fun DetailsSheet(
         TextButton(onClick = onAddReceipt) { Text("Add receipt photo") }
         HorizontalDivider()
         AccentButton("Edit details", onEdit, Modifier.fillMaxWidth())
-        if (entry.alerts.isNotEmpty() && entry.alerts.size < 2) TextButton(onClick = onTransfer) {
+        if (entry.alerts.distinctBy { it.direction }.size == 1) TextButton(onClick = onTransfer) {
             Text(if (transfer) "Link a matching alert" else "Convert to transfer")
         }
         TextButton(onClick = onDelete) { Text("Delete transaction", color = MaterialTheme.colorScheme.error) }
@@ -306,10 +306,10 @@ internal fun TransferSheet(
             if (selecting && eligible.isEmpty()) Text("No eligible matching alerts.")
             if (selecting) for (match in eligible) {
                 val detail = match.details
-                val alert = match.alerts.singleOrNull()
+                val alert = match.alerts.firstOrNull()
                 val time = alertTimeHeading.format(Instant.ofEpochMilli(alert?.time ?: detail.time).atZone(ZoneId.systemDefault()))
                 val account = accounts.firstOrNull { it.id == detail.accountId }?.name
-                val metadata = listOfNotNull(time, account, alert?.suffix?.let { "••$it" }, alert?.reference?.let { "Ref $it" })
+                val metadata = listOfNotNull(time, account, match.suffix?.let { "••$it" }, match.alerts.firstNotNullOfOrNull { it.reference }?.let { "Ref $it" })
                 FilterChip(selected = selectedMatch == match.id,
                     onClick = { selected = match.id.takeUnless { it == selected } },
                     label = {

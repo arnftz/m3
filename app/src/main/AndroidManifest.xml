@@ -2,6 +2,12 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <queries>
+        <package android:name="com.google.android.apps.nbu.paisa.user" />
+        <package android:name="com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge" />
+    </queries>
     <application android:allowBackup="false" android:label="M³" android:theme="@style/AppTheme">
         <activity android:name=".MainActivity" android:exported="true">
             <intent-filter>
@@ -12,11 +18,37 @@
         <activity android:name=".PaymentPopupActivity" android:exported="false" android:theme="@style/PopupTheme"
             android:launchMode="singleTask" android:taskAffinity="" android:excludeFromRecents="true"
             android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".QuickAddActivity" android:exported="false" android:theme="@style/PopupTheme"
+            android:launchMode="singleTask" android:taskAffinity="" android:excludeFromRecents="true"
+            android:windowSoftInputMode="adjustResize" />
+        <activity android:name=".ScanActivity" android:exported="false" android:theme="@style/AppTheme"
+            android:taskAffinity="" android:excludeFromRecents="true" android:screenOrientation="portrait" />
+        <activity android:name=".PayActivity" android:exported="true" android:theme="@style/PopupTheme"
+            android:label="Pay and record in M³" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="upi" android:host="pay" />
+            </intent-filter>
+        </activity>
+        <receiver android:name=".QuickAddWidget" android:exported="false" android:label="Quick add">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/quick_add_widget" />
+        </receiver>
         <receiver android:name=".KotakSmsReceiver" android:exported="true"
             android:permission="android.permission.BROADCAST_SMS">
             <intent-filter>
                 <action android:name="android.provider.Telephony.SMS_RECEIVED" />
             </intent-filter>
         </receiver>
+        <service android:name=".PaymentAlertListener" android:exported="false" android:label="M³ payment alerts"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
     </application>
 </manifest>

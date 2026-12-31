@@ -14,8 +14,8 @@ android {
         applicationId = "dev.m3.tracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.4.0"
+        versionCode = 8
+        versionName = "0.7.0"
         testInstrumentationRunner = "dev.m3.tracker.LedgerUpgradeTest"
     }
 
@@ -41,4 +41,5 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-core")
     implementation("androidx.compose.foundation:foundation")
+    implementation("com.google.zxing:core:3.5.3")
 }
