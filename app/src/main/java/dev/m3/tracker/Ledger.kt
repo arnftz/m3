@@ -12,10 +12,11 @@ import org.json.JSONArray
 import java.time.LocalDate
 
 internal class Ledger private constructor(context: Context, name: String = "ledger.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 2) {
+    SQLiteOpenHelper(context.applicationContext, name, null, 3) {
 
     private val mutableSnapshot = MutableStateFlow(LedgerSnapshot())
     val snapshot = mutableSnapshot.asStateFlow()
+    private var loaded = false
 
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
@@ -33,10 +34,36 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
             )""",
         )
         upgradeToDetails(db)
+        upgradeToNotes(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        if (oldVersion == 1) upgradeToDetails(db)
+        if (oldVersion < 2) upgradeToDetails(db)
+        if (oldVersion < 3) upgradeToNotes(db)
+    }
+
+    private fun upgradeToNotes(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE entries ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+        db.execSQL("ALTER TABLE entries ADD COLUMN import_key TEXT")
+        db.execSQL("CREATE UNIQUE INDEX entry_import_key ON entries(import_key)")
+        db.execSQL(
+            """CREATE TABLE category_options (
+                id INTEGER PRIMARY KEY, direction TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+                subcategory TEXT NOT NULL DEFAULT '' COLLATE NOCASE, UNIQUE (direction, name, subcategory)
+            )""",
+        )
+        for ((direction, categories) in defaultCategories) for (category in categories) offer(db, direction, category)
+        db.execSQL(
+            """INSERT OR IGNORE INTO category_options (direction, name, subcategory)
+                SELECT DISTINCT direction, category, subcategory FROM entries
+                WHERE category <> '' AND direction <> 'TRANSFER'""",
+        )
+    }
+
+    private fun offer(db: SQLiteDatabase, direction: Direction, category: Category) {
+        if (category.name.isBlank() || direction == Direction.TRANSFER) return
+        db.insertWithOnConflict("category_options", null, contentValuesOf("direction" to direction.name,
+            "name" to category.name.trim(), "subcategory" to category.subcategory.trim()), SQLiteDatabase.CONFLICT_IGNORE)
     }
 
     private fun upgradeToDetails(db: SQLiteDatabase) {
@@ -98,17 +125,21 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         }.groupBy({ it.first }, { it.second })
         val entries = db.queryRows(
             """SELECT id, paise, direction, party, category, time, account_id, destination_id,
-                subcategory, notes, tags FROM entries ORDER BY time DESC, id DESC""",
+                subcategory, notes, tags, note FROM entries ORDER BY time DESC, id DESC""",
         ) {
             val id = getLong(0)
             val tags = JSONArray(getString(10))
             val details = EntryDetails(
                 getLong(1), Direction.valueOf(getString(2)), getString(3), Category(getString(4), getString(8)),
-                getLong(5), nullableLong(6), nullableLong(7), getString(9), List(tags.length(), tags::getString),
+                getLong(5), nullableLong(6), nullableLong(7), getString(9), List(tags.length(), tags::getString), getString(11),
             )
             Transaction(id, details, alerts[id].orEmpty(), receipts[id].orEmpty())
         }
-        mutableSnapshot.value = LedgerSnapshot(entries, accounts)
+        val options = db.queryRows("SELECT direction, name, subcategory FROM category_options ORDER BY id") {
+            Direction.valueOf(getString(0)) to Category(getString(1), getString(2))
+        }.groupBy({ it.first }, { it.second })
+        mutableSnapshot.value = LedgerSnapshot(entries, accounts, options)
+        loaded = true
     }
 
     @Synchronized
@@ -128,13 +159,15 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         val categoryChoiceChanged = previous == null || previous.category != category ||
             previous.direction != details.direction || counterpartyKey(previous.party) != counterpartyKey(details.party)
         if (category.name.isNotBlank() && categoryChoiceChanged) remember(db, details)
+        offer(db, details.direction, category)
         savedId
     }
 
+    /** Returns the new entry's id, or null when this alert was already recorded. */
     @Synchronized
-    fun capture(payment: KotakPayment, time: Long, key: String) = write { db ->
+    fun capture(payment: KotakPayment, time: Long, key: String): Long? = write { db ->
         val existing = db.queryRows("SELECT 1 FROM sms_sources WHERE sms_key = ?", arrayOf(key)) { getInt(0) }
-        if (existing.isNotEmpty()) return@write
+        if (existing.isNotEmpty()) return@write null
         val account = db.queryRows(
             """SELECT a.id FROM kotak_accounts k JOIN accounts a ON a.id = k.account_id
                 WHERE k.suffix = ? AND a.archived = 0""",
@@ -150,6 +183,75 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
             contentValuesOf("sms_key" to key, "entry_id" to id, "reference" to payment.reference,
                 "suffix" to payment.accountSuffix, "direction" to payment.direction.name, "received_at" to time),
         )
+        id
+    }
+
+    /**
+     * Applies the popup's choices. Row ids can be reused, so the alert key must still belong to the entry.
+     * Returns false when the entry has since been deleted, merged or turned into a transfer.
+     */
+    @Synchronized
+    fun completePayment(id: Long, key: String, category: Category, note: String, accountId: Long?): Boolean = write { db ->
+        val entry = findPayment(id, key) ?: return@write false
+        require(category.name.isNotBlank())
+        require(accountId == null || snapshot.value.accounts.any { it.id == accountId })
+        val details = entry.details.copy(category = category, note = note, accountId = accountId ?: entry.details.accountId)
+        db.update("entries", details.values(), "id = ?", arrayOf(id.toString()))
+        remember(db, details)
+        offer(db, details.direction, category)
+        val suffix = entry.alerts.first { it.key == key }.suffix
+        if (accountId != null && entry.details.accountId == null && suffix != null) mapSuffix(db, suffix, accountId)
+        true
+    }
+
+    fun findPayment(id: Long, key: String): Transaction? = snapshot.value.transactions.firstOrNull { entry ->
+        entry.id == id && entry.details.direction != Direction.TRANSFER && entry.alerts.any { it.key == key }
+    }
+
+    @Synchronized
+    fun ensureLoaded() {
+        if (!loaded) refresh()
+    }
+
+    /** Adds entries not imported or captured before. Returns how many were added. */
+    @Synchronized
+    fun importHistory(history: LedgerImport): Int = write { db ->
+        val accountIds = snapshot.value.accounts.associate { it.name.lowercase() to it.id }.toMutableMap()
+        for (account in history.accounts) {
+            val id = accountIds.getOrPut(account.name.lowercase()) {
+                db.insertOrThrow("accounts", null, contentValuesOf("name" to account.name, "type" to account.type.name,
+                    "opening_paise" to account.openingPaise, "opening_date" to account.openingDate?.toString()))
+            }
+            if (account.kotakSuffix != null) mapSuffix(db, account.kotakSuffix, id)
+        }
+        fun accountId(name: String?) = name?.let { requireNotNull(accountIds[it.lowercase()]) { "Unknown account in import." } }
+        var added = 0
+        for (item in history.entries.sortedBy { it.details.time }) {
+            val seen = db.queryRows("SELECT 1 FROM entries WHERE import_key = ?", arrayOf(item.key)) { getInt(0) } +
+                db.queryRows("SELECT 1 FROM sms_sources WHERE sms_key = ?", arrayOf(item.alert?.key.orEmpty())) { getInt(0) }
+            if (seen.isNotEmpty()) continue
+            val details = item.details.copy(accountId = accountId(item.account), destinationId = accountId(item.destination))
+            val id = db.insertOrThrow("entries", null, details.values().apply { put("import_key", item.key) })
+            item.alert?.let {
+                db.insertOrThrow("sms_sources", null, contentValuesOf("sms_key" to it.key, "entry_id" to id,
+                    "reference" to it.reference, "suffix" to it.suffix, "direction" to it.direction.name, "received_at" to it.time))
+            }
+            remember(db, details)
+            offer(db, details.direction, details.category)
+            added++
+        }
+        added
+    }
+
+    private fun mapSuffix(db: SQLiteDatabase, suffix: String, accountId: Long) {
+        db.insertWithOnConflict("kotak_accounts", null,
+            contentValuesOf("suffix" to suffix, "account_id" to accountId), SQLiteDatabase.CONFLICT_REPLACE)
+        if (suffix.isEmpty()) return
+        db.execSQL(
+            """UPDATE entries SET account_id = ? WHERE account_id IS NULL AND direction <> 'TRANSFER'
+                AND id IN (SELECT entry_id FROM sms_sources WHERE suffix = ?)""",
+            arrayOf(accountId, suffix),
+        )
     }
 
     @Synchronized
@@ -159,6 +261,7 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         db.update("entries", contentValuesOf("category" to category.name.trim(),
             "subcategory" to category.subcategory.trim()), "id = ?", arrayOf(id.toString()))
         remember(db, entry.copy(category = category))
+        offer(db, entry.direction, category)
     }
 
     @Synchronized
@@ -168,18 +271,7 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         require(snapshot.value.accounts.any { it.id == accountId && !it.archived })
         db.update("entries", contentValuesOf("account_id" to accountId), "id = ?", arrayOf(id.toString()))
         val alert = entry.alerts.singleOrNull()
-        if (alert != null && rememberKotak) {
-            val key = alert.suffix.orEmpty()
-            db.insertWithOnConflict("kotak_accounts", null,
-                contentValuesOf("suffix" to key, "account_id" to accountId), SQLiteDatabase.CONFLICT_REPLACE)
-            if (key.isNotEmpty()) {
-                db.execSQL(
-                    """UPDATE entries SET account_id = ? WHERE account_id IS NULL AND direction <> 'TRANSFER'
-                        AND id IN (SELECT entry_id FROM sms_sources WHERE suffix = ?)""",
-                    arrayOf(accountId, key),
-                )
-            }
-        }
+        if (alert != null && rememberKotak) mapSuffix(db, alert.suffix.orEmpty(), accountId)
     }
 
     @Synchronized
@@ -259,6 +351,7 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
             "paise" to paise, "direction" to direction.name, "party" to party.trim(), "category" to category.name.trim(),
             "subcategory" to category.subcategory.trim().takeIf { category.name.isNotBlank() }.orEmpty(),
             "time" to time, "account_id" to accountId, "destination_id" to destinationId, "notes" to notes.trim(),
+            "note" to note.trim(),
             "tags" to JSONArray(distinctTags(tags)).toString(),
         )
     }
@@ -280,6 +373,7 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
     }
 
     private fun <T> write(action: (SQLiteDatabase) -> T): T {
+        ensureLoaded()
         val db = writableDatabase
         db.beginTransaction()
         val result = try {

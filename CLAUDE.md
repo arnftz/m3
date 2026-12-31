@@ -6,7 +6,15 @@ M³ is a personal Android money tracker for India. The everyday workflow should 
 
 When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
 
-## Next milestone
+## Status (31 December 2026, version 0.3.0)
+
+The milestone below is built, with one change the owner asked for: **every** new payment opens a popup, including repeat payees. `PaymentPopupActivity` is a translucent activity in its own task, launched from the SMS receiver with "display over other apps" access. It shows the saved details, preselects the likeliest category and subcategory, and takes a typed note. `PaymentPrompt` also posts a notification, which stays if the popup can't appear. `rankCategories` in `Categories.kt` does the guessing.
+
+The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. History comes in through Accounts > Import history file (`LedgerImport.kt`, JSON format `m3-import` version 1). Keep import files out of Git. The owner chose not to import old history: the ledger starts fresh for 2027, so guesses begin empty and build from new payments.
+
+Still to do: confirm the popup on the owner's phone with a real payment; a quick "someone owes me" split into the Debt account; copy, bookmarks and a widget; hiding or renaming categories.
+
+## Next milestone (built, kept for its rules)
 
 1. **Save the payment first.** A successfully parsed new SMS must durably create a ledger entry even if notifications are disabled, the device is locked, or the owner takes no action. Use the existing category and account mappings. Leave unmatched fields unresolved and visible in the existing review queue.
 2. **Prompt for unknown expense categories.** Post a dedicated payment-review notification after the database commit. Show enough context to recognize the purchase, with generic lock-screen text. Offer one-tap actions for a small set of suitable categories and a **More categories** action that opens a compact picker for that transaction. A direct action should save the category, teach the existing payee rule, and dismiss or update that transaction’s notification. Keep optional notes, tags, receipts, and account setup out of the quick path.
@@ -24,7 +32,7 @@ Start with an Android notification channel and direct actions. A high-importance
 
 ## Current implementation
 
-Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.2.0` (code 2), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, notification integration, overlay, or SMS inbox backfill.
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.3.0` (code 3), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
 
 | File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
 | --- | --- |
@@ -38,7 +46,7 @@ Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLi
 
 ### Data and behavior to preserve
 
-- `ledger.db` schema version 2 migrates version 1 in place. Tables are `entries`, `categories`, `accounts`, `kotak_accounts`, `sms_sources`, and `receipts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
+- `ledger.db` schema version 3 migrates versions 1 and 2 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, and `receipts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
 - `categories` remembers the last explicit category and subcategory for a normalized payee and direction. Editing an older entry’s notes or other unrelated details preserves the newer learned rule. An unknown category or unknown SMS account can independently put a record into review.
 - Account mappings use the masked bank suffix. Confirming a mapping can resolve other matching pending records. Alerts with no suffix are routed only if the owner has explicitly selected a default. Accounts can have dated opening balances.
 - `sms_sources` keeps parsed source metadata and a unique deduplication key. A reference-based key incorporates direction so opposite legs can share a reference. Without a reference the receiver uses the SMS timestamp and a hash. Deleted or merged records retain the source key needed to avoid replay. Raw SMS bodies, receipts, and actual transaction data belong on-device.

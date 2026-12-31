@@ -23,10 +23,13 @@ class LedgerUpgradeTest : Instrumentation() {
         val result = runCatching {
             exerciseUpgrade(targetContext, name)
             exerciseReceipt(targetContext, name)
+            exerciseMessages()
+            exercisePopup(targetContext, name)
+            exerciseImport(targetContext, name)
         }
         targetContext.deleteDatabase(name)
         val report = result.fold(
-            { "Ledger migration, capture, account rules, transfers, cash flow and receipts passed.\n" },
+            { "Ledger migration, capture, account rules, transfers, cash flow, receipts, messages, popup and import passed.\n" },
             { it.stackTraceToString() },
         )
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -177,6 +180,105 @@ class LedgerUpgradeTest : Instrumentation() {
             image.recycle()
             source.delete()
         }
+    }
+
+    private fun exerciseMessages() {
+        fun check(body: String, paise: Long, direction: Direction, party: String, reference: String?, sender: String = "VM-KOTAKB-S") {
+            val expected = KotakPayment(paise, direction, party, reference, "1234")
+            val actual = KotakParser.parse(sender, body)
+            check(actual == expected) { "Expected $expected but got $actual" }
+        }
+        val ref = "123456789012"
+        check("Sent Rs.40.00 from Kotak Bank A/c X1234 to DEMO CAFE on 31-12-26. UPI Ref $ref. Not done by you? Tap demo.in/x",
+            4000, Direction.EXPENSE, "DEMO CAFE", ref)
+        check("Sent Rs.1,240.50 from Kotak Bank A/c X1234 to Dr. A UPI STORE on 31-12-26. UPI Ref $ref. Not done by you? Tap demo.in/x",
+            124050, Direction.EXPENSE, "Dr. A UPI STORE", ref)
+        check("Sent Rs.40.00 from Kotak Bank AC X1234 to demo.cafe@upi on 31-12-26.UPI Ref $ref. Not you, demo.in/x",
+            4000, Direction.EXPENSE, "demo.cafe@upi", ref)
+        check("Sent Rs.40.00 from XX1234 to DEMO on 31-Dec-26. UPI ref no. $ref. Not you? Tap demo.in/x to report -Kotak",
+            4000, Direction.EXPENSE, "DEMO", ref, "JD-KOTAKD-S")
+        check("Received Rs.500.00 in your Kotak Bank AC 1234 from DEMO PERSON on 31-12-26.UPI Ref:$ref",
+            50000, Direction.INCOME, "DEMO PERSON", ref)
+        check("Received Rs. 500.00 on 31-12-26 in your Kotak Bank A/C x1234 by an A/C linked to mobile x999. IMPS Ref no $ref.",
+            50000, Direction.INCOME, "", ref)
+        check("Rs. 40.00 is credited to Kotak Bank A/C no. XXXXXX1234 for reversal of UPI transaction Ref no $ref.",
+            4000, Direction.INCOME, "", ref)
+        val notPayments = listOf(
+            "UPI Autopay debit of Rs.99.00 for Demo is scheduled on 31-12-26. Ref 12. Maintain balance in Kotak Bank A/c XX1234.",
+            "Your UPI-Mandate is successfully created towards Demo for payment of Rs.99.00. Amount will be debited from Kotak Bank a/c no. XXXXXXXX1234.",
+            "Sent Rs.40.00 from Kotak Bank A/c X1234 to DEMO on 31-12-26 failed. UPI Ref $ref.",
+        )
+        for (body in notPayments) check(KotakParser.parse("VM-KOTAKB-S", body) == null) { "Parsed: $body" }
+    }
+
+    private fun exercisePopup(context: Context, name: String) {
+        context.deleteDatabase(name)
+        val now = 1_700_000_000_000L
+        val lunch = KotakPayment(12_000, Direction.EXPENSE, "DEMO CAFE", "223456789001", "1234")
+        val ids = Ledger.forDatabase(context, name).use { ledger ->
+            ledger.saveAccount(null, "Bank", AccountType.BANK, null, null)
+            val first = checkNotNull(ledger.capture(lunch, now, lunch.key()))
+            check(ledger.capture(lunch, now, lunch.key()) == null)
+            val second = lunch.copy(reference = "223456789002", counterparty = "Other shop")
+            first to checkNotNull(ledger.capture(second, now + 1, second.key()))
+        }
+        // A new Ledger starts with nothing in memory, like a process Android has restarted.
+        Ledger.forDatabase(context, name).use { ledger ->
+            val food = Category("🍜 Food", "Eating out")
+            check(!ledger.completePayment(ids.first, "kotak:EXPENSE:000000000000", food, "wrong alert", null))
+            val bank = ledger.snapshot.value.accounts.single()
+            check(ledger.completePayment(ids.first, lunch.key(), food, "lunch", bank.id))
+            val (done, other) = ledger.snapshot.value.transactions.sortedBy { it.details.time }
+            check(done.details.category == food && done.details.note == "lunch" && !done.needsReview)
+            check(done.details.party == "DEMO CAFE" && done.details.title == "lunch")
+            check(other.details.accountId == bank.id && other.needsCategory && other.details.note.isEmpty())
+
+            val repeat = lunch.copy(reference = "223456789003")
+            val repeatId = checkNotNull(ledger.capture(repeat, now + 2, repeat.key()))
+            val learned = checkNotNull(ledger.findPayment(repeatId, repeat.key()))
+            check(learned.details.category == food && !learned.needsReview && learned.details.note.isEmpty())
+
+            val snapshot = ledger.snapshot.value
+            fun rank(party: String) = rankCategories(EntryDetails(9_000, Direction.EXPENSE, party, Category(), now + 3),
+                snapshot.transactions, snapshot.options)
+            check(rank("DEMO CAFE").best == food)
+            check(rank("DEMO CAFE").names.containsAll(listOf("🎁 Gift", "Other")))
+            check(rankCategories(EntryDetails(9_000, Direction.INCOME, "", Category(), now), snapshot.transactions, snapshot.options).best == null)
+            check(ledger.completePayment(repeatId, repeat.key(), Category("Custom", "New"), "", null))
+            check(Category("Custom", "New") in ledger.snapshot.value.options.getValue(Direction.EXPENSE))
+
+            ledger.delete(repeatId)
+            val reused = lunch.copy(reference = "223456789004")
+            check(ledger.capture(reused, now + 4, reused.key()) == repeatId)
+            check(!ledger.completePayment(repeatId, repeat.key(), Category("Other"), "stale", null))
+            check(ledger.snapshot.value.transactions.first { it.id == repeatId }.details.note.isEmpty())
+        }
+    }
+
+    private fun exerciseImport(context: Context, name: String) {
+        context.deleteDatabase(name)
+        val text = """{"format":"m3-import","version":1,"accounts":[
+            {"name":"Bank","type":"BANK","openingPaise":100000,"openingDate":"2023-01-01","kotakSuffix":"1234"},
+            {"name":"Debt","type":"DEBT"}],"entries":[
+            {"key":"a","paise":3000,"direction":"EXPENSE","party":"DEMO FRIEND","category":"👬🏻 Social Life","subcategory":"Games",
+             "note":"bowling w demo","time":1700000000000,"account":"Bank","reference":"323456789001","suffix":"1234","alertDirection":"EXPENSE"},
+            {"key":"b","paise":5000,"direction":"TRANSFER","note":"demo owes","time":1700000000001,"account":"Bank","destination":"Debt"}]}"""
+        Ledger.forDatabase(context, name).use { ledger ->
+            check(ledger.importHistory(LedgerImport.parse(text)) == 2)
+            check(ledger.importHistory(LedgerImport.parse(text)) == 0)
+            val entries = ledger.snapshot.value.transactions
+            check(entries.none { it.needsReview })
+            val (bank, debt) = ledger.snapshot.value.accounts.sortedBy { it.name }
+            check(bank.trackedBalance(entries).compareTo(BigDecimal("920")) == 0)
+            check(debt.trackedBalance(entries).compareTo(BigDecimal("50")) == 0)
+            val known = KotakPayment(3_000, Direction.EXPENSE, "DEMO FRIEND", "323456789001", "1234")
+            check(ledger.capture(known, 1_700_000_000_000L, known.key()) == null)
+            val next = known.copy(reference = "323456789002")
+            ledger.capture(next, 1_700_000_100_000L, next.key())
+            val captured = ledger.snapshot.value.transactions.first()
+            check(captured.details.accountId == bank.id && captured.details.category == Category("👬🏻 Social Life", "Games"))
+        }
+        check(runCatching { LedgerImport.parse("{}") }.exceptionOrNull() is IllegalArgumentException)
     }
 
     private fun parseAlert(body: String): KotakPayment = checkNotNull(KotakParser.parse("VM-KOTAKB", body))

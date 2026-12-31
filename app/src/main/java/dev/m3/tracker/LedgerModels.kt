@@ -7,7 +7,7 @@ import java.time.ZoneId
 import java.util.Locale
 
 internal enum class AccountType(val label: String) {
-    CASH("Cash"), BANK("Bank"), CARD("Card"), WALLET("Wallet")
+    CASH("Cash"), BANK("Bank"), CARD("Card"), WALLET("Wallet"), SAVINGS("Savings"), DEBT("Debt")
 }
 
 internal data class Account(
@@ -33,7 +33,10 @@ internal data class EntryDetails(
     val destinationId: Long? = null,
     val notes: String = "",
     val tags: List<String> = emptyList(),
-)
+    val note: String = "",
+) {
+    val title: String get() = note.ifBlank { party }.ifBlank { direction.label }
+}
 
 internal data class SmsSource(
     val key: String,
@@ -59,6 +62,7 @@ internal data class Transaction(
 internal data class LedgerSnapshot(
     val transactions: List<Transaction> = emptyList(),
     val accounts: List<Account> = emptyList(),
+    val options: Map<Direction, List<Category>> = emptyMap(),
 )
 
 internal fun localDate(time: Long): LocalDate =

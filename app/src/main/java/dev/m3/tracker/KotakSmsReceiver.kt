@@ -23,7 +23,9 @@ class KotakSmsReceiver : BroadcastReceiver() {
                     ?: "message:$time:" + MessageDigest.getInstance("SHA-256")
                         .digest(body.toByteArray())
                         .joinToString("") { "%02x".format(it) }
-                Ledger.of(context).capture(payment, time, key)
+                // The payment is saved first; the popup is only a way to add to it.
+                val id = Ledger.of(context).capture(payment, time, key)
+                if (id != null) PaymentPrompt.show(context.applicationContext, id, key)
             } finally {
                 pending.finish()
             }

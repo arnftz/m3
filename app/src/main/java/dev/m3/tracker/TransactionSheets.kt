@@ -23,18 +23,23 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -65,9 +70,10 @@ internal fun LedgerSheet(title: String, onDismiss: () -> Unit, content: @Composa
 @Composable
 internal fun LedgerField(
     label: String, value: String, onChange: (String) -> Unit, singleLine: Boolean = true,
-    keyboard: KeyboardType = KeyboardType.Text,
+    keyboard: KeyboardType = KeyboardType.Text, focus: FocusRequester? = null,
 ) {
-    OutlinedTextField(value, onChange, label = { Text(label) }, modifier = Modifier.fillMaxWidth(),
+    OutlinedTextField(value, onChange, label = { Text(label) },
+        modifier = Modifier.fillMaxWidth().then(if (focus == null) Modifier else Modifier.focusRequester(focus)),
         singleLine = singleLine, keyboardOptions = KeyboardOptions(keyboardType = keyboard))
 }
 
@@ -100,71 +106,98 @@ private fun EntryTimeField(time: Long, onChange: (Long) -> Unit) {
 @Composable
 internal fun EntryEditorSheet(
     existing: Transaction?,
-    accounts: List<Account>,
+    snapshot: LedgerSnapshot,
+    round: Int,
     onDismiss: () -> Unit,
-    onSave: (EntryDetails) -> Unit,
+    onSave: (EntryDetails, again: Boolean) -> Unit,
 ) {
+    val accounts = snapshot.accounts
     val entry = existing?.details
     val key = existing?.id
+    // "Save and add another" starts a new round: the date, type and account stay, the rest clears.
+    val lastAccount = remember(key) {
+        snapshot.transactions.filter { it.details.direction != Direction.TRANSFER }.maxByOrNull { it.id }?.details?.accountId
+            ?.takeIf { id -> accounts.any { it.id == id && !it.archived } }
+    }
     var direction by rememberSaveable(key) { mutableStateOf(entry?.direction ?: Direction.EXPENSE) }
-    var amount by rememberSaveable(key) {
+    var amount by rememberSaveable(key, round) {
         mutableStateOf(entry?.let { BigDecimal.valueOf(it.paise, 2).toPlainString() }.orEmpty())
     }
-    var party by rememberSaveable(key) { mutableStateOf(entry?.party.orEmpty()) }
-    var category by rememberSaveable(key) { mutableStateOf(entry?.category?.name.orEmpty()) }
-    var subcategory by rememberSaveable(key) { mutableStateOf(entry?.category?.subcategory.orEmpty()) }
-    var notes by rememberSaveable(key) { mutableStateOf(entry?.notes.orEmpty()) }
-    var tags by rememberSaveable(key) { mutableStateOf(entry?.tags?.joinToString(", ").orEmpty()) }
+    var party by rememberSaveable(key, round) { mutableStateOf(entry?.party.orEmpty()) }
+    var category by rememberSaveable(key, round) { mutableStateOf(entry?.category?.name.orEmpty()) }
+    var subcategory by rememberSaveable(key, round) { mutableStateOf(entry?.category?.subcategory.orEmpty()) }
+    var note by rememberSaveable(key, round) { mutableStateOf(entry?.note.orEmpty()) }
+    var categoryTouched by rememberSaveable(key, round) { mutableStateOf(existing != null) }
+    var notes by rememberSaveable(key, round) { mutableStateOf(entry?.notes.orEmpty()) }
+    var tags by rememberSaveable(key, round) { mutableStateOf(entry?.tags?.joinToString(", ").orEmpty()) }
     var time by rememberSaveable(key) { mutableStateOf(entry?.time ?: System.currentTimeMillis()) }
-    var account by rememberSaveable(key) { mutableStateOf(entry?.accountId) }
+    var account by rememberSaveable(key) { mutableStateOf(if (existing == null) lastAccount else entry?.accountId) }
     var destination by rememberSaveable(key) { mutableStateOf(entry?.destinationId) }
-    var more by rememberSaveable(key) { mutableStateOf(existing != null) }
+    var more by rememberSaveable(key) { mutableStateOf(entry != null && (entry.notes.isNotBlank() || entry.tags.isNotEmpty())) }
     val paise = parsePaise(amount)
     val transfer = direction == Direction.TRANSFER
     val captured = existing?.alerts?.isNotEmpty() == true
+    val ranking = remember(direction, party, note, paise, snapshot) {
+        // A hand-typed note can match earlier notes the way a payee does.
+        rankCategories(EntryDetails(paise ?: 0, direction, party.ifBlank { note }, Category(), time),
+            snapshot.transactions, snapshot.options, key)
+    }
+    val chosen = if (categoryTouched) Category(category, subcategory) else ranking.best.takeIf { paise != null } ?: Category()
+    val amountFocus = remember { FocusRequester() }
+    LaunchedEffect(round) { if (existing == null) runCatching { amountFocus.requestFocus() } }
 
     LedgerSheet(if (existing == null) "Add transaction" else "Edit transaction", onDismiss) {
         if (existing == null) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (option in Direction.entries) {
-                    FilterChip(selected = direction == option, onClick = { direction = option }, label = { Text(option.label) })
+                    FilterChip(selected = direction == option, onClick = {
+                        direction = option
+                        category = ""
+                        subcategory = ""
+                        categoryTouched = false
+                    }, label = { Text(option.label) })
                 }
             }
         }
-        LedgerField("Amount (₹)", amount, { amount = it }, keyboard = KeyboardType.Decimal)
+        LedgerField("Amount (₹)", amount, { amount = it }, keyboard = KeyboardType.Decimal, focus = amountFocus)
         LedgerField(
             when (direction) {
-                Direction.EXPENSE -> "Paid to"
-                Direction.INCOME -> "Received from"
+                Direction.EXPENSE -> "Paid to (optional)"
+                Direction.INCOME -> "Received from (optional)"
                 Direction.TRANSFER -> "Description (optional)"
             }, party, { party = it },
         )
-        if (!transfer) LedgerField("Category (optional)", category, { category = it })
+        LedgerField("Note", note, { note = it })
+        if (!transfer) CategoryPicker(ranking, chosen) {
+            category = it.name
+            subcategory = it.subcategory
+            categoryTouched = true
+        }
+        if (!transfer && !captured) AccountPicker("Account", accounts, account, { account = it })
         if (transfer) {
             AccountPicker("From account", accounts, account, { account = it }, false, destination)
             AccountPicker("To account", accounts, destination, { destination = it }, false, account)
             if (accounts.count { !it.archived } < 2) Text("Add two accounts in Accounts to record a transfer.")
         }
-        if (existing == null) TextButton(onClick = { more = !more }) {
-            Text(if (more) "Fewer details" else "More details")
+        EntryTimeField(time) { time = it }
+        TextButton(onClick = { more = !more }) {
+            Text(if (more) "Fewer details" else "Description and tags")
         }
         if (more) {
-            EntryTimeField(time) { time = it }
-            if (!transfer && !captured) AccountPicker("Account", accounts, account, { account = it })
-            if (!transfer && category.isNotBlank()) LedgerField("Subcategory", subcategory, { subcategory = it })
-            LedgerField("Notes", notes, { notes = it }, singleLine = false)
+            LedgerField("Description", notes, { notes = it }, singleLine = false)
             LedgerField("Tags (comma-separated)", tags, { tags = it })
         }
-        Button(
-            onClick = {
-                paise?.let {
-                    onSave(EntryDetails(it, direction, party, Category(category, subcategory), time, account,
-                        destination.takeIf { transfer }, notes, distinctTags(tags.split(','))))
-                }
-            },
-            enabled = paise != null && (!transfer || (account != null && destination != null && account != destination)),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (existing == null) "Save transaction" else "Save changes") }
+        val valid = paise != null && (!transfer || (account != null && destination != null && account != destination))
+        fun submit(again: Boolean) {
+            if (paise != null) onSave(EntryDetails(paise, direction, party, if (transfer) Category() else chosen, time, account,
+                destination.takeIf { transfer }, notes, distinctTags(tags.split(',')), note), again)
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Button(onClick = { submit(false) }, enabled = valid, modifier = Modifier.weight(1f)) {
+                Text(if (existing == null) "Save" else "Save changes")
+            }
+            if (existing == null) OutlinedButton(onClick = { submit(true) }, enabled = valid) { Text("Save and add another") }
+        }
     }
 }
 
@@ -173,7 +206,7 @@ internal fun EntryEditorSheet(
 internal fun DetailsSheet(
     entry: Transaction,
     accounts: List<Account>,
-    recentCategories: List<Category>,
+    ranking: CategoryRanking,
     onDismiss: () -> Unit,
     onCategory: (Category) -> Unit,
     onAssign: () -> Unit,
@@ -188,15 +221,11 @@ internal fun DetailsSheet(
     val transfer = details.direction == Direction.TRANSFER
     val account = accounts.firstOrNull { it.id == details.accountId }?.name
     val destination = accounts.firstOrNull { it.id == details.destinationId }?.name
-    val defaults = when (details.direction) {
-        Direction.EXPENSE -> listOf("Food", "Groceries", "Transport", "Shopping", "Bills", "Other")
-        Direction.INCOME -> listOf("Salary", "Freelance", "Refund", "Gift", "Other")
-        Direction.TRANSFER -> emptyList()
-    }
-    val suggestions = (recentCategories + defaults.map { Category(it) }).distinctBy { it.label.lowercase() }.take(7)
+    val suggestions = ranking.pairs.take(10)
 
-    LedgerSheet(details.party.ifBlank { details.direction.label }, onDismiss) {
+    LedgerSheet(details.title, onDismiss) {
         Text(signedAmount(details), style = MaterialTheme.typography.headlineMedium)
+        if (details.note.isNotBlank() && details.party.isNotBlank()) Text(details.party)
         Text(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).format(
             Instant.ofEpochMilli(details.time).atZone(ZoneId.systemDefault())))
         if (transfer) Text("${account ?: "Unassigned"} → ${destination ?: "Unassigned"}")

@@ -1,7 +1,11 @@
 package dev.m3.tracker
 
 import android.Manifest
+import android.content.Intent
 import android.icu.text.NumberFormat
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -51,6 +55,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,6 +72,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -104,6 +110,7 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
     var removingReceiptId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedId by rememberSaveable { mutableStateOf<Long?>(null) }
     var deletingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var addRound by rememberSaveable { mutableIntStateOf(0) }
     var saving by remember { mutableStateOf(false) }
     var changeError by rememberSaveable { mutableStateOf<String?>(null) }
     fun change(after: () -> Unit = {}, work: () -> Unit) {
@@ -139,6 +146,28 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         }
     }
 
+    val pickImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            var added = 0
+            change(after = { scope.launch { snackbar.showSnackbar("Imported $added transactions.") } }) {
+                val text = checkNotNull(context.contentResolver.openInputStream(uri)).use { it.reader().readText() }
+                added = ledger.importHistory(LedgerImport.parse(text))
+            }
+        }
+    }
+    var canPopUp by remember { mutableStateOf(PaymentPrompt.canPopUp(context)) }
+    var canNotify by remember { mutableStateOf(PaymentPrompt.canNotify(context)) }
+    LifecycleResumeEffect(context) {
+        canPopUp = PaymentPrompt.canPopUp(context)
+        canNotify = PaymentPrompt.canNotify(context)
+        onPauseOrDispose {}
+    }
+    val askToNotify = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        canNotify = PaymentPrompt.canNotify(context)
+        if (!canNotify) context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+    }
+
     LaunchedEffect(ledger) { withContext(Dispatchers.IO) { ledger.refresh() } }
 
     val today = LocalDate.now()
@@ -158,7 +187,7 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
             }
             val matchesAccount = accountFilter == null || details.accountId == accountFilter ||
                 details.destinationId == accountFilter
-            matchesFilter && matchesAccount && listOf(details.party, details.category.label, details.notes)
+            matchesFilter && matchesAccount && listOf(details.party, details.note, details.category.label, details.notes)
                 .plus(details.tags).any { it.contains(query, ignoreCase = true) }
         }.groupBy { localDate(it.details.time) }
     }
@@ -188,6 +217,15 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                     showAccounts = { sheet = "accounts" },
                 )
                 Spacer(Modifier.height(16.dp))
+                if (!canPopUp) SetupPrompt("Show a popup after each payment",
+                    "Allow M³ to display over other apps, so you can add a category and note straight away.") {
+                    context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.fromParts("package", context.packageName, null)))
+                } else if (!canNotify) SetupPrompt("Allow payment notifications",
+                    "They’re a backup for when the popup can’t appear, such as while the phone is locked.") {
+                    if (Build.VERSION.SDK_INT >= 33) askToNotify.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    else context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                        .putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName))
+                }
                 CashFlowCard(month, cashFlow)
                 if (reviewCount > 0) {
                     Spacer(Modifier.height(12.dp))
@@ -287,13 +325,13 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
     }
 
     when (sheet) {
-        "add" -> EntryEditorSheet(null, snapshot.accounts, { sheet = null }) { details ->
-            change(after = { sheet = null }) { ledger.save(null, details, useLearnedCategory = true) }
+        "add" -> EntryEditorSheet(null, snapshot, addRound, { sheet = null }) { details, again ->
+            change(after = { if (again) addRound++ else sheet = null }) { ledger.save(null, details, useLearnedCategory = true) }
         }
         "details" -> selected?.let { entry ->
-            val suggestions = transactions.asSequence().map { it.details }
-                .filter { it.direction == entry.details.direction && it.category.name.isNotBlank() }
-                .map { it.category }.distinctBy { it.label.lowercase(Locale.ROOT) }.take(5).toList()
+            val suggestions = remember(entry, snapshot) {
+                rankCategories(entry.details, transactions, snapshot.options, entry.id)
+            }
             DetailsSheet(
                 entry, snapshot.accounts, suggestions, onDismiss = { sheet = null },
                 onCategory = { category ->
@@ -312,7 +350,7 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
             )
         }
         "edit" -> selected?.let { entry ->
-            EntryEditorSheet(entry, snapshot.accounts, { sheet = "details" }) { details ->
+            EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }) { details, _ ->
                 change(after = { sheet = "details" }) { ledger.save(entry.id, details) }
             }
         }
@@ -326,9 +364,10 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 change(after = { sheet = "details" }) { ledger.makeTransfer(entry.id, from, to, match) }
             }
         }
-        "accounts" -> AccountsSheet(snapshot, { sheet = null }, { startAccountEditor("accounts") }) {
-            startAccountEditor("accounts", it.id)
-        }
+        "accounts" -> AccountsSheet(snapshot, { sheet = null }, { startAccountEditor("accounts") },
+            onEdit = { startAccountEditor("accounts", it.id) },
+            onImport = { sheet = null; pickImport.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
+        )
         "accountEditor" -> {
             val account = snapshot.accounts.firstOrNull { it.id == accountEditorId }
             AccountEditorSheet(
@@ -518,6 +557,25 @@ private fun CashMetric(label: String, amount: BigDecimal, color: Color, modifier
 }
 
 @Composable
+private fun SetupPrompt(title: String, detail: String, onClick: () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        shape = RoundedCornerShape(17.dp),
+        color = MaterialTheme.colorScheme.primaryContainer,
+        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+    ) {
+        Row(Modifier.padding(14.dp), Arrangement.spacedBy(11.dp), Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontWeight = FontWeight.SemiBold)
+                Text(detail, style = MaterialTheme.typography.bodySmall)
+            }
+            Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null)
+        }
+    }
+}
+
+@Composable
 private fun ReviewShortcut(count: Int, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
@@ -575,7 +633,7 @@ private fun TransactionRow(entry: Transaction, accounts: List<Account>, onClick:
         entry.needsAccount && entry.needsCategory -> "Needs account and category"
         entry.needsAccount -> "Needs account"
         entry.needsCategory -> "Needs a category"
-        else -> listOfNotNull(details.category.label, account).joinToString(" · ")
+        else -> listOfNotNull(details.category.label, details.party.takeIf { it.isNotBlank() && it != details.title } ?: account).joinToString(" · ")
     }
     Surface(
         onClick = onClick,
@@ -600,7 +658,7 @@ private fun TransactionRow(entry: Transaction, accounts: List<Account>, onClick:
             }
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    details.party.ifBlank { details.direction.label },
+                    details.title,
                     style = MaterialTheme.typography.bodyLarge,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,

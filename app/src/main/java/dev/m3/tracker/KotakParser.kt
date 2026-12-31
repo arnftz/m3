@@ -29,14 +29,14 @@ internal data class KotakPayment(
 
 internal object KotakParser {
     private val sender = Regex("""(?:[A-Z]{2}-)?KOTAK[BD](?:-[A-Z])?""", RegexOption.IGNORE_CASE)
-    private val upi = Regex("""\bUPI\b""", RegexOption.IGNORE_CASE)
-    private val account = Regex("""\b(?:a/c|acct|account)\b""", RegexOption.IGNORE_CASE)
+    private val rail = Regex("""\b(?:UPI|IMPS|NEFT)\b""", RegexOption.IGNORE_CASE)
+    private val account = Regex("""\b(?:a/?c|acct|account)\b|\bfrom\s+X{2,}\d{4}\b""", RegexOption.IGNORE_CASE)
     private val accountSuffix = Regex(
-        """\b(?:a/c|acct|account)\b\s*(?:no\.?\s*)?[X*•-]*\s*(\d{4})(?!\d)""",
+        """(?:\b(?:a/?c|acct|account)\b\s*(?:no\.?\s*)?[X*•-]*\s*|\bfrom\s+X{2,})(\d{4})(?!\d)""",
         RegexOption.IGNORE_CASE,
     )
     private val rejected = Regex(
-        """\b(?:otp|failed|declined|unsuccessful|collect request|payment request|mandate created)\b""",
+        """\b(?:otp|failed|declined|unsuccessful|collect request|payment request|mandate created|will\s+(?:not\s+)?be|is\s+(?:scheduled|due))\b""",
         RegexOption.IGNORE_CASE,
     )
     private val reference = Regex(
@@ -55,9 +55,10 @@ internal object KotakParser {
         RegexOption.IGNORE_CASE,
     )
     private val ownAccount = Regex(
-        """^(?:your\s+)?(?:kotak\s+(?:mahindra\s+)?bank\s+)?(?:a/c|account|acct)\b""",
+        """^(?:your\s+)?(?:kotak\s+(?:mahindra\s+)?bank\s+)?(?:a/?c|account|acct)\b""",
         RegexOption.IGNORE_CASE,
     )
+    private const val DATE_END = """(?=\s+on\s+\d{1,2}-)"""
     private val partyEnd =
         """(?=\s+(?:on\s+\d|via\b|using\b|ref\b|reference\b|utr\b|rrn\b|avl\b|available\b|not you\b|upi\b|to\s+(?:your\s+)?(?:a/c|account)\b)|[.;](?:\s|$)|$)"""
 
@@ -66,7 +67,7 @@ internal object KotakParser {
         val text = body.trim().replace(Regex("""\s+"""), " ")
         if (rejected.containsMatchIn(text) || !account.containsMatchIn(text)) return null
         val kotakSendMatch = kotakSend.find(text)
-        if (!upi.containsMatchIn(text) && kotakSendMatch == null) return null
+        if (!rail.containsMatchIn(text) && kotakSendMatch == null) return null
 
         val debitMatch = debit.find(text)
         val creditMatch = credit.find(text)
@@ -79,10 +80,11 @@ internal object KotakParser {
         val amountMatch = amount.find(text) ?: return null
         val paise = parsePaise(amountMatch.groupValues[1]) ?: return null
         val partyPattern = if (direction == Direction.EXPENSE) """\b(?:to|towards)\s+(.+?)""" else """\bfrom\s+(.+?)"""
-        val party = Regex(partyPattern + partyEnd, RegexOption.IGNORE_CASE)
-            .findAll(text)
+        // Kotak puts the date straight after the name, so prefer that boundary: names can contain "Dr. " or "UPI".
+        val party = sequenceOf(DATE_END, partyEnd)
+            .flatMap { end -> Regex(partyPattern + end, RegexOption.IGNORE_CASE).findAll(text) }
             .map { it.groupValues[1].trim(' ', ':', ',', '-') }
-            .firstOrNull { it.isNotBlank() && !ownAccount.containsMatchIn(it) }
+            .firstOrNull { it.isNotBlank() && it.length <= 80 && !ownAccount.containsMatchIn(it) }
             ?: if (direction == Direction.EXPENSE) {
                 Regex("""^\s*(.+?)\s+ko\s+UPI\b""", RegexOption.IGNORE_CASE)
                     .find(text.substring(amountMatch.range.last + 1))

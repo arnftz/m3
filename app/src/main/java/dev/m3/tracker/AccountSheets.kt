@@ -70,6 +70,7 @@ internal fun AccountsSheet(
     onDismiss: () -> Unit,
     onNew: () -> Unit,
     onEdit: (Account) -> Unit,
+    onImport: () -> Unit,
 ) = LedgerSheet("Accounts", onDismiss) {
     if (snapshot.accounts.isEmpty()) Text("Add a cash, bank, card, or wallet account to track its balance.")
     for (account in snapshot.accounts) {
@@ -80,6 +81,7 @@ internal fun AccountsSheet(
         HorizontalDivider()
     }
     Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("New account") }
+    TextButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Import history file") }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
