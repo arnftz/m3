@@ -6,12 +6,12 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Button
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
@@ -24,6 +24,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
 import java.time.LocalDate
 
@@ -41,7 +42,9 @@ internal fun AccountPicker(
     val choices = accounts.filter { it.id != excluded && (!it.archived || it.id == selected) }
     Column {
         Text(label, style = MaterialTheme.typography.labelLarge)
-        OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth()) {
+        OutlinedButton(
+            onClick = { expanded = true }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp),
+        ) {
             Text(accounts.firstOrNull { it.id == selected }?.name ?: if (allowNone) "Unassigned" else "Choose account")
         }
         DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }) {
@@ -64,26 +67,6 @@ internal fun AccountPicker(
     }
 }
 
-@Composable
-internal fun AccountsSheet(
-    snapshot: LedgerSnapshot,
-    onDismiss: () -> Unit,
-    onNew: () -> Unit,
-    onEdit: (Account) -> Unit,
-    onImport: () -> Unit,
-) = LedgerSheet("Accounts", onDismiss) {
-    if (snapshot.accounts.isEmpty()) Text("Add a cash, bank, card, or wallet account to track its balance.")
-    for (account in snapshot.accounts) {
-        Text(account.name, style = MaterialTheme.typography.titleMedium)
-        val kind = account.type.label + if (account.archived) " · Archived" else ""
-        Text("$kind · ${formatInr(account.trackedBalance(snapshot.transactions))}")
-        TextButton(onClick = { onEdit(account) }) { Text("Edit ${account.name}") }
-        HorizontalDivider()
-    }
-    Button(onClick = onNew, modifier = Modifier.fillMaxWidth()) { Text("New account") }
-    TextButton(onClick = onImport, modifier = Modifier.fillMaxWidth()) { Text("Import history file") }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AccountEditorSheet(
@@ -91,6 +74,7 @@ internal fun AccountEditorSheet(
     onDismiss: () -> Unit,
     onSave: (String, AccountType, Long?, LocalDate?) -> Unit,
     onArchive: ((Boolean) -> Unit)?,
+    onShowPayments: (() -> Unit)?,
 ) {
     var name by rememberSaveable(account?.id) { mutableStateOf(account?.name.orEmpty()) }
     var type by rememberSaveable(account?.id) { mutableStateOf(account?.type ?: AccountType.BANK) }
@@ -103,23 +87,26 @@ internal fun AccountEditorSheet(
     }
     val openingDate = runCatching { LocalDate.parse(date) }.getOrNull()
     LedgerSheet(if (account == null) "New account" else "Edit account", onDismiss) {
+        if (onShowPayments != null) TextButton(onClick = onShowPayments) { Text("See payments") }
         LedgerField("Account name", name, { name = it })
-        FlowRow {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (choice in AccountType.entries) {
-                FilterChip(selected = choice == type, onClick = { type = choice }, label = { Text(choice.label) })
+                FilterChip(selected = choice == type, onClick = { type = choice },
+                    label = { Text(if (choice == AccountType.DEBT) "Friend" else choice.label) })
             }
         }
+        if (type == AccountType.DEBT) Text("A positive balance means they owe you. A negative one means you owe them.",
+            style = MaterialTheme.typography.bodySmall)
         LedgerField("Opening balance (optional)", opening, { opening = it })
         if (opening.isNotBlank()) {
             LedgerField("Opening date (YYYY-MM-DD)", date, { date = it })
             Text("Enter the balance at the start of this date. Tracked balances include activity from this date onwards.",
                 style = MaterialTheme.typography.bodySmall)
         }
-        Button(
-            onClick = { onSave(name, type, paise, openingDate.takeIf { opening.isNotBlank() }) },
-            enabled = name.isNotBlank() && (opening.isBlank() || (paise != null && openingDate != null)),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text("Save account") }
+        AccentButton(
+            "Save account", { onSave(name, type, paise, openingDate.takeIf { opening.isNotBlank() }) },
+            Modifier.fillMaxWidth(), name.isNotBlank() && (opening.isBlank() || (paise != null && openingDate != null)),
+        )
         if (account != null && onArchive != null) {
             TextButton(onClick = { onArchive(!account.archived) }) {
                 Text(if (account.archived) "Restore account" else "Archive account")
@@ -147,12 +134,12 @@ internal fun AssignAccountSheet(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = rememberChoice, onCheckedChange = { rememberChoice = it })
                 Text(if (alert.suffix == null) "Use for future Kotak alerts with no account digits"
-                    else "Remember this account for Kotak ••${alert.suffix}")
+                    else "Remember this account for Kotak ••${alert.suffix}", Modifier.weight(1f))
             }
         }
-        Button(
-            onClick = { id?.let { onSave(it, rememberChoice) } },
-            enabled = accounts.any { it.id == id && !it.archived }, modifier = Modifier.fillMaxWidth(),
-        ) { Text("Assign account") }
+        AccentButton(
+            "Assign account", { id?.let { onSave(it, rememberChoice) } },
+            Modifier.fillMaxWidth(), accounts.any { it.id == id && !it.archived },
+        )
     }
 }

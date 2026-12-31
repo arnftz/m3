@@ -12,7 +12,7 @@ import androidx.core.graphics.toColorInt
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(navigationBarStyle = SystemBarStyle.auto("#F8F6F1".toColorInt(), "#1D1A21".toColorInt()))
+        enableEdgeToEdge(navigationBarStyle = SystemBarStyle.auto("#FFFFFF".toColorInt(), "#161719".toColorInt()))
         val ledger = Ledger.of(this)
         val smsEnabled = checkSelfPermission(Manifest.permission.RECEIVE_SMS) == PackageManager.PERMISSION_GRANTED
         setContent {

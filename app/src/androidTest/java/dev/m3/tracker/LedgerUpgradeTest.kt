@@ -3,14 +3,20 @@ package dev.m3.tracker
 import android.app.Activity
 import android.app.Instrumentation
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.YearMonth
 import java.util.UUID
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
 class LedgerUpgradeTest : Instrumentation() {
     override fun onCreate(arguments: Bundle?) {
@@ -26,10 +32,18 @@ class LedgerUpgradeTest : Instrumentation() {
             exerciseMessages()
             exercisePopup(targetContext, name)
             exerciseImport(targetContext, name)
+            exerciseLaterSchemas(targetContext, name)
+            exerciseTransfers(targetContext, name)
+            exerciseUndo(targetContext, name)
+            exerciseBackup(targetContext, name)
+            exerciseBackupFiles()
         }
-        targetContext.deleteDatabase(name)
+        for (database in listOf(name, "$name-other")) delete(targetContext, database)
         val report = result.fold(
-            { "Ledger migration, capture, account rules, transfers, cash flow, receipts, messages, popup and import passed.\n" },
+            {
+                "Ledger migration, capture, account rules, transfers, cash flow, receipts, messages, popup, import, " +
+                    "friends and savings, undo and backup passed.\n"
+            },
             { it.stackTraceToString() },
         )
         finish(if (result.isSuccess) Activity.RESULT_OK else Activity.RESULT_CANCELED,
@@ -216,7 +230,7 @@ class LedgerUpgradeTest : Instrumentation() {
         val now = 1_700_000_000_000L
         val lunch = KotakPayment(12_000, Direction.EXPENSE, "DEMO CAFE", "223456789001", "1234")
         val ids = Ledger.forDatabase(context, name).use { ledger ->
-            ledger.saveAccount(null, "Bank", AccountType.BANK, null, null)
+            check(ledger.bankAccount("Bank") == ledger.bankAccount(" bank "))
             val first = checkNotNull(ledger.capture(lunch, now, lunch.key()))
             check(ledger.capture(lunch, now, lunch.key()) == null)
             val second = lunch.copy(reference = "223456789002", counterparty = "Other shop")
@@ -281,6 +295,313 @@ class LedgerUpgradeTest : Instrumentation() {
         check(runCatching { LedgerImport.parse("{}") }.exceptionOrNull() is IllegalArgumentException)
     }
 
+    private fun exerciseLaterSchemas(context: Context, name: String) {
+        for (version in 2..3) {
+            delete(context, name)
+            context.openOrCreateDatabase(name, Context.MODE_PRIVATE, null).use { db ->
+                createVersion2(db)
+                if (version == 3) {
+                    db.execSQL("ALTER TABLE entries ADD COLUMN note TEXT NOT NULL DEFAULT ''")
+                    db.execSQL("ALTER TABLE entries ADD COLUMN import_key TEXT")
+                    db.execSQL("CREATE UNIQUE INDEX entry_import_key ON entries(import_key)")
+                    db.execSQL("""CREATE TABLE category_options (id INTEGER PRIMARY KEY, direction TEXT NOT NULL,
+                        name TEXT NOT NULL COLLATE NOCASE, subcategory TEXT NOT NULL DEFAULT '' COLLATE NOCASE,
+                        UNIQUE (direction, name, subcategory))""")
+                    db.execSQL("UPDATE entries SET note = 'kept note'")
+                }
+                db.version = version
+            }
+            Ledger.forDatabase(context, name).use { ledger ->
+                ledger.refresh()
+                val entry = ledger.snapshot.value.transactions.single()
+                check(entry.id == 5L && entry.details.paise == 2_500L && entry.details.accountId == 1L)
+                check(entry.details.category == Category("Food", "Mess") && entry.details.notes == "kept")
+                check(entry.details.tags == listOf("tag") && entry.details.note == if (version == 3) "kept note" else "")
+                check(entry.alerts.single().let { it.key == "kotak:EXPENSE:423456789001" && it.paise == null })
+                check(entry.receipts.single().id == "old-receipt")
+                check(ledger.snapshot.value.accounts.single().openingPaise == 9_000L)
+                check(ledger.snapshot.value.payeeAccounts.isEmpty())
+                val next = KotakPayment(700, Direction.EXPENSE, "Old Shop", "423456789002", "1234")
+                ledger.capture(next, 1_700_000_100_000L, next.key())
+                val captured = ledger.snapshot.value.transactions.first()
+                check(captured.details.accountId == 1L && captured.details.category == Category("Food", "Mess"))
+                check(captured.alerts.single().paise == 700L)
+            }
+        }
+    }
+
+    private fun createVersion2(db: SQLiteDatabase) {
+        listOf(
+            """CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, type TEXT NOT NULL,
+                opening_paise INTEGER, opening_date TEXT, archived INTEGER NOT NULL DEFAULT 0)""",
+            """CREATE TABLE entries (id INTEGER PRIMARY KEY, paise INTEGER NOT NULL, direction TEXT NOT NULL,
+                party TEXT NOT NULL, category TEXT NOT NULL, time INTEGER NOT NULL, sms_key TEXT UNIQUE,
+                account_id INTEGER REFERENCES accounts(id), destination_id INTEGER REFERENCES accounts(id),
+                subcategory TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]')""",
+            """CREATE TABLE categories (party TEXT NOT NULL, direction TEXT NOT NULL, category TEXT NOT NULL,
+                subcategory TEXT NOT NULL DEFAULT '', PRIMARY KEY (party, direction))""",
+            """CREATE TABLE sms_sources (sms_key TEXT PRIMARY KEY,
+                entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+                reference TEXT, suffix TEXT, direction TEXT NOT NULL, received_at INTEGER NOT NULL)""",
+            """CREATE TABLE kotak_accounts (suffix TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id))""",
+            """CREATE TABLE receipts (id TEXT PRIMARY KEY,
+                entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, name TEXT NOT NULL)""",
+            "INSERT INTO accounts VALUES (1, 'Bank', 'BANK', 9000, '2023-01-01', 0)",
+            """INSERT INTO entries VALUES (5, 2500, 'EXPENSE', 'Old Shop', 'Food', 1700000000000, NULL, 1, NULL,
+                'Mess', 'kept', '["tag"]')""",
+            "INSERT INTO categories VALUES ('old shop', 'EXPENSE', 'Food', 'Mess')",
+            """INSERT INTO sms_sources VALUES ('kotak:EXPENSE:423456789001', 5, '423456789001', '1234', 'EXPENSE',
+                1700000000000)""",
+            "INSERT INTO kotak_accounts VALUES ('1234', 1)",
+            "INSERT INTO receipts VALUES ('old-receipt', 5, 'bill.png')",
+        ).forEach(db::execSQL)
+    }
+
+    private fun exerciseTransfers(context: Context, name: String) {
+        delete(context, name)
+        val now = 1_700_000_000_000L
+        val month = YearMonth.from(localDate(now))
+        val sent = KotakPayment(40_000, Direction.EXPENSE, "DEMO FRIEND", "523456789001", "1234")
+        val back = KotakPayment(15_000, Direction.INCOME, "DEMO FRIEND", "523456789002", "1234")
+        val saving = KotakPayment(100_000, Direction.EXPENSE, "demo.saver@upi", "523456789003", "1234")
+        Ledger.forDatabase(context, name).use { ledger ->
+            val bank = ledger.bankAccount("Bank")
+            val sentId = checkNotNull(ledger.capture(sent, now, sent.key()))
+            check(ledger.snapshot.value.transactions.single().alerts.single().paise == 40_000L)
+            check(!ledger.completeAsTransfer(sentId, back.key(), bank, "Demo Friend", AccountType.DEBT, ""))
+            check(ledger.completeAsTransfer(sentId, sent.key(), bank, " Demo Friend ", AccountType.DEBT, "tickets"))
+            val friend = ledger.snapshot.value.accounts.first { it.type == AccountType.DEBT }
+            val lent = ledger.snapshot.value.transactions.single()
+            check(friend.name == "Demo Friend" && lent.details.direction == Direction.TRANSFER)
+            check(lent.details.accountId == bank && lent.details.destinationId == friend.id)
+            check(lent.details.category == Category() && lent.details.note == "tickets" && !lent.needsReview)
+            check(ledger.snapshot.value.payeeAccounts == mapOf("demo friend" to friend.id))
+            check(!ledger.completeAsTransfer(sentId, sent.key(), bank, "Demo Friend", AccountType.DEBT, "again"))
+            // The suffix was mapped, so later alerts find the bank account.
+            val backId = checkNotNull(ledger.capture(back, now + 1, back.key()))
+            val returned = checkNotNull(ledger.findPayment(backId, back.key()))
+            check(returned.details.accountId == bank && returned.needsCategory)
+            check(runCatching {
+                ledger.completeAsTransfer(backId, back.key(), bank, "bank", AccountType.DEBT, "")
+            }.exceptionOrNull() is IllegalArgumentException)
+            check(ledger.completeAsTransfer(backId, back.key(), bank, "demo friend", AccountType.DEBT, ""))
+            val repaid = ledger.snapshot.value.transactions.first()
+            check(repaid.details.accountId == friend.id && repaid.details.destinationId == bank)
+
+            val savingId = checkNotNull(ledger.capture(saving, now + 2, saving.key()))
+            check(ledger.completeAsTransfer(savingId, saving.key(), bank, "Demo Saver", AccountType.SAVINGS, ""))
+            val pot = ledger.snapshot.value.accounts.first { it.type == AccountType.SAVINGS }
+            val entries = ledger.snapshot.value.transactions
+            check(friend.trackedBalance(entries).compareTo(BigDecimal("250")) == 0)
+            check(pot.trackedBalance(entries).compareTo(BigDecimal("1000")) == 0)
+            val summary = summarize(entries, month)
+            check(summary.spent == 0L && summary.received == 0L && summary.categories.isEmpty())
+            // Empty days before the first record do not count towards the average.
+            val lastDay = month.atEndOfMonth()
+            val late = MonthSummary(month, 10_000, 0, emptyList(), emptyList(), lastDay.dayOfMonth)
+            check(late.daysTracked(lastDay) == 1 && late.averagePerDay(lastDay) == null)
+
+            // A known friend or savings payee is suggested, never converted by itself.
+            val again = sent.copy(reference = "523456789004")
+            val againId = checkNotNull(ledger.capture(again, now + 3, again.key()))
+            check(checkNotNull(ledger.findPayment(againId, again.key())).needsCategory)
+            check(ledger.completePayment(againId, again.key(), Category("Gift"), "", null))
+            check("demo friend" !in ledger.snapshot.value.payeeAccounts)
+            val third = sent.copy(reference = "523456789005")
+            val thirdId = checkNotNull(ledger.capture(third, now + 4, third.key()))
+            check(checkNotNull(ledger.findPayment(thirdId, third.key())).details.category == Category("Gift"))
+            check(ledger.completeAsTransfer(thirdId, third.key(), bank, "Demo Friend", AccountType.DEBT, ""))
+            val fourth = sent.copy(reference = "523456789006")
+            val fourthId = checkNotNull(ledger.capture(fourth, now + 5, fourth.key()))
+            check(checkNotNull(ledger.findPayment(fourthId, fourth.key())).needsCategory)
+            ledger.categorize(fourthId, Category("Food"))
+            check("demo friend" !in ledger.snapshot.value.payeeAccounts)
+            check("demo.saver@upi" in ledger.snapshot.value.payeeAccounts)
+
+            check(!ledger.setNote(fourthId, sent.key(), "wrong"))
+            check(ledger.setNote(savingId, saving.key(), "rainy day"))
+            check(ledger.snapshot.value.transactions.first { it.id == savingId }.details.note == "rainy day")
+        }
+    }
+
+    private fun exerciseUndo(context: Context, name: String) {
+        delete(context, name)
+        val now = 1_700_000_000_000L
+        val first = KotakPayment(5_000, Direction.EXPENSE, "DEMO STALL", "623456789001", "1234")
+        val second = first.copy(reference = "623456789002", counterparty = "OTHER STALL")
+        Ledger.forDatabase(context, name).use { ledger ->
+            val firstId = checkNotNull(ledger.capture(first, now, first.key()))
+            val secondId = checkNotNull(ledger.capture(second, now + 1, second.key()))
+            fun entry(id: Long) = ledger.snapshot.value.transactions.first { it.id == id }
+            val untouched = entry(firstId)
+            val other = entry(secondId)
+
+            // The first payment ever: undo takes back the new account and everything it was given to.
+            var bank = ledger.bankAccount("Bank")
+            check(ledger.completePayment(firstId, first.key(), Category("Food"), "tea", bank))
+            check(ledger.completePayment(firstId, first.key(), Category("Food", "Snacks"), "tea", null))
+            check(entry(secondId).details.accountId == bank && ledger.beforeSave(first.key()) == untouched)
+            check(!ledger.undoPayment(untouched, second.key()))
+            check(ledger.undoPayment(untouched, first.key()))
+            check(entry(firstId) == untouched && entry(secondId) == other)
+            check(ledger.snapshot.value.accounts.isEmpty())
+            check(!ledger.undoPayment(untouched, first.key()))
+
+            bank = ledger.bankAccount("Bank")
+            check(ledger.completePayment(firstId, first.key(), Category("Food"), "", bank))
+            ledger.forgetUndo(first.key())
+            val learned = entry(firstId)
+
+            // A friend payment, then a savings payment into an account that already existed.
+            val third = first.copy(reference = "623456789003")
+            val thirdId = checkNotNull(ledger.capture(third, now + 2, third.key()))
+            val before = entry(thirdId)
+            check(before.details.category == Category("Food"))
+            check(ledger.completeAsTransfer(thirdId, third.key(), bank, "Demo Pal", AccountType.DEBT, "lent"))
+            check(ledger.undoPayment(before, third.key()))
+            check(entry(thirdId) == before && entry(firstId) == learned)
+            check(ledger.snapshot.value.accounts.single().id == bank && ledger.snapshot.value.payeeAccounts.isEmpty())
+            val fourth = first.copy(reference = "623456789004")
+            val fourthId = checkNotNull(ledger.capture(fourth, now + 3, fourth.key()))
+            check(entry(fourthId).details.category == Category("Food"))
+
+            ledger.saveAccount(null, "Pot", AccountType.SAVINGS, null, null)
+            check(ledger.completeAsTransfer(thirdId, third.key(), bank, "Pot", AccountType.SAVINGS, ""))
+            check(ledger.undoPayment(before, third.key()))
+            check(entry(thirdId) == before && ledger.snapshot.value.accounts.any { it.name == "Pot" })
+
+            // Undoing a category over a friend rule brings the rule back.
+            check(ledger.completeAsTransfer(thirdId, third.key(), bank, "Demo Pal", AccountType.DEBT, ""))
+            val rule = ledger.snapshot.value.payeeAccounts
+            val fifth = first.copy(reference = "623456789005")
+            val fifthId = checkNotNull(ledger.capture(fifth, now + 4, fifth.key()))
+            val blank = entry(fifthId)
+            check(ledger.completePayment(fifthId, fifth.key(), Category("Gift"), "", null))
+            check(ledger.snapshot.value.payeeAccounts.isEmpty())
+            check(ledger.undoPayment(blank, fifth.key()))
+            check(ledger.snapshot.value.payeeAccounts == rule && entry(fifthId) == blank)
+
+            // Once the entry is gone and its row id reused, nothing is undone.
+            check(ledger.completePayment(fifthId, fifth.key(), Category("Gift"), "", null))
+            ledger.delete(fifthId)
+            val sixth = first.copy(reference = "623456789006")
+            check(ledger.capture(sixth, now + 5, sixth.key()) == fifthId)
+            val reused = entry(fifthId)
+            check(!ledger.undoPayment(blank, fifth.key()))
+            check(entry(fifthId) == reused)
+        }
+    }
+
+    private fun exerciseBackup(context: Context, name: String) {
+        delete(context, name)
+        delete(context, "$name-other")
+        val now = 1_700_000_000_000L
+        val payment = KotakPayment(9_900, Direction.EXPENSE, "=DEMO, \"SHOP\"", "723456789001", "1234")
+        Ledger.forDatabase(context, name).use { ledger ->
+            val id = checkNotNull(ledger.capture(payment, now, payment.key()))
+            check(ledger.receiptFiles.mkdirs())
+            val receipt = File(ledger.receiptFiles, "demo-receipt").apply { writeText("picture") }
+            ledger.addReceipt(id, Receipt("demo-receipt", "bill.png"))
+            val good = ledger.snapshot.value
+            val zip = ByteArrayOutputStream().also { Backup.write(context, ledger, it) }.toByteArray()
+            val files = unzip(zip)
+            check(files.keys == setOf("ledger.db", "receipts/demo-receipt"))
+
+            val csv = Backup.csv(good)
+            check(csv.startsWith("\uFEFF\"date\",\"time\""))
+            check("\"'=DEMO, \"\"SHOP\"\"\"" in csv && "\"99.00\"" in csv && "\"723456789001\"" in csv)
+
+            fun damage() {
+                ledger.delete(id)
+                ledger.saveAccount(null, "Later", AccountType.CASH, null, null)
+                receipt.delete()
+                File(ledger.receiptFiles, "stray").writeText("stray")
+            }
+            damage()
+            Backup.restore(context, ledger, ByteArrayInputStream(zip))
+            check(ledger.snapshot.value == good)
+            check(receipt.readText() == "picture" && !File(ledger.receiptFiles, "stray").exists())
+
+            val database = files.getValue("ledger.db")
+            val newer = changed(context, database) { it.version = Ledger.SCHEMA + 1 }
+            val missing = changed(context, database) { it.execSQL("DROP TABLE payee_accounts") }
+            val refused = listOf(
+                "not a zip".toByteArray(),
+                zipOf(mapOf("receipts/demo-receipt" to database)),
+                zipOf(files + ("extra.txt" to database)),
+                zipOf(files + ("../escape" to database)),
+                zipOf(files + ("receipts/../../escape" to database)),
+                zipOf(mapOf("ledger.db" to newer)),
+                zipOf(mapOf("ledger.db" to missing)),
+                zipOf(mapOf("ledger.db" to "not a database".repeat(100).toByteArray())),
+                zipOf(mapOf("ledger.db" to database.copyOf(database.size / 2))),
+            )
+            val kept = ledger.snapshot.value
+            for ((index, bytes) in refused.withIndex()) {
+                val failure = runCatching { Backup.restore(context, ledger, ByteArrayInputStream(bytes)) }.exceptionOrNull()
+                check(failure is IllegalArgumentException) { "Bad backup $index: $failure" }
+                ledger.refresh()
+                check(ledger.snapshot.value == kept && receipt.readText() == "picture") { "Bad backup $index changed data" }
+            }
+        }
+
+        // The process dies after the current files were moved aside and before the restore finished.
+        val live = context.getDatabasePath(name)
+        val receipts = File(live.path + "-receipts")
+        val kept = Ledger.forDatabase(context, name).use { it.refresh(); it.snapshot.value }
+        check(live.renameTo(File(live.path + ".old")))
+        check(receipts.renameTo(File(receipts.path + ".old")))
+        live.writeText("half restored")
+        File(live.path + ".restoring").createNewFile()
+        Ledger.forDatabase(context, name).use { ledger ->
+            ledger.refresh()
+            check(ledger.snapshot.value == kept)
+            check(File(receipts, "demo-receipt").readText() == "picture" && !File(live.path + ".restoring").exists())
+        }
+    }
+
+    private fun exerciseBackupFiles() {
+        val older = (1..9).map { "m3-backup-2027-01-0$it.zip" }
+        val others = older + "m3-backup-2027-01-10 (1).zip" + "notes.zip" + "m3-backup-2020-01-01.zip.bak"
+        check(Backup.outdated(others, "m3-backup-2027-01-10.zip") ==
+            setOf("m3-backup-2027-01-10 (1).zip", older[0], older[1]))
+        check(Backup.outdated(listOf("holiday.zip"), "m3-backup-2027-01-10.zip").isEmpty())
+        val day = 86_400_000L
+        check(Backup.isDue(0, 100 * day) && Backup.isDue(93 * day, 100 * day) && !Backup.isDue(94 * day, 100 * day))
+    }
+
+    private fun unzip(bytes: ByteArray): Map<String, ByteArray> = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+        generateSequence { zip.nextEntry }.associate { it.name to zip.readBytes() }
+    }
+
+    private fun zipOf(files: Map<String, ByteArray>): ByteArray = ByteArrayOutputStream().also { output ->
+        ZipOutputStream(output).use { zip ->
+            for ((name, bytes) in files) {
+                zip.putNextEntry(ZipEntry(name))
+                zip.write(bytes)
+                zip.closeEntry()
+            }
+        }
+    }.toByteArray()
+
+    private fun changed(context: Context, database: ByteArray, change: (SQLiteDatabase) -> Unit): ByteArray {
+        val file = File.createTempFile("backup-", ".db", context.cacheDir)
+        try {
+            file.writeBytes(database)
+            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use(change)
+            return file.readBytes()
+        } finally {
+            file.delete()
+        }
+    }
+
+    /** Test databases only, with the receipt folder that belongs to each. */
+    private fun delete(context: Context, name: String) {
+        context.deleteDatabase(name)
+        val path = context.getDatabasePath(name).path
+        for (suffix in listOf("-receipts", "-receipts.old", ".old", ".restoring")) File(path + suffix).deleteRecursively()
+    }
+
     private fun parseAlert(body: String): KotakPayment = checkNotNull(KotakParser.parse("VM-KOTAKB", body))
 
     private fun KotakPayment.key(): String = "kotak:${direction.name}:${checkNotNull(reference)}"
@@ -294,8 +615,8 @@ class LedgerUpgradeTest : Instrumentation() {
     }
 
     private fun checkCashFlow(ledger: Ledger, month: YearMonth, income: String, expenses: String) {
-        val cashFlow = monthlyCashFlow(ledger.snapshot.value.transactions, month)
-        check(cashFlow.income.compareTo(BigDecimal(income)) == 0)
-        check(cashFlow.expenses.compareTo(BigDecimal(expenses)) == 0)
+        val summary = summarize(ledger.snapshot.value.transactions, month)
+        check(summary.received == BigDecimal(income).movePointRight(2).longValueExact())
+        check(summary.spent == BigDecimal(expenses).movePointRight(2).longValueExact())
     }
 }

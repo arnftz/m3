@@ -14,16 +14,15 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
@@ -40,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,7 +59,7 @@ internal fun LedgerSheet(title: String, onDismiss: () -> Unit, content: @Composa
         Column(
             Modifier.fillMaxWidth().imePadding().verticalScroll(rememberScrollState())
                 .padding(start = 22.dp, end = 22.dp, bottom = 22.dp),
-            verticalArrangement = Arrangement.spacedBy(9.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(title, style = MaterialTheme.typography.headlineSmall)
             content()
@@ -74,6 +74,7 @@ internal fun LedgerField(
 ) {
     OutlinedTextField(value, onChange, label = { Text(label) },
         modifier = Modifier.fillMaxWidth().then(if (focus == null) Modifier else Modifier.focusRequester(focus)),
+        shape = RoundedCornerShape(14.dp),
         singleLine = singleLine, keyboardOptions = KeyboardOptions(keyboardType = keyboard))
 }
 
@@ -192,12 +193,10 @@ internal fun EntryEditorSheet(
             if (paise != null) onSave(EntryDetails(paise, direction, party, if (transfer) Category() else chosen, time, account,
                 destination.takeIf { transfer }, notes, distinctTags(tags.split(',')), note), again)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { submit(false) }, enabled = valid, modifier = Modifier.weight(1f)) {
-                Text(if (existing == null) "Save" else "Save changes")
-            }
-            if (existing == null) OutlinedButton(onClick = { submit(true) }, enabled = valid) { Text("Save and add another") }
-        }
+        AccentButton(if (existing == null) "Save" else "Save changes", { submit(false) }, Modifier.fillMaxWidth(), valid)
+        if (existing == null) TextButton(
+            onClick = { submit(true) }, enabled = valid, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+        ) { Text("Save and add another") }
     }
 }
 
@@ -224,30 +223,31 @@ internal fun DetailsSheet(
     val suggestions = ranking.pairs.take(10)
 
     LedgerSheet(details.title, onDismiss) {
-        Text(signedAmount(details), style = MaterialTheme.typography.headlineMedium)
+        Text(amountText(details), style = MaterialTheme.typography.displaySmall,
+            color = if (details.direction == Direction.INCOME) MaterialTheme.ledger.income else Color.Unspecified)
         if (details.note.isNotBlank() && details.party.isNotBlank()) Text(details.party)
         Text(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).format(
             Instant.ofEpochMilli(details.time).atZone(ZoneId.systemDefault())))
-        if (transfer) Text("${account ?: "Unassigned"} → ${destination ?: "Unassigned"}")
+        if (transfer) Text("${account ?: "Unassigned"} to ${destination ?: "Unassigned"}")
         else {
-            Text("Account · ${account ?: "Unassigned"}")
+            Text("Account: ${account ?: "Unassigned"}")
             if (entry.alerts.isNotEmpty()) TextButton(onClick = onAssign) {
                 Text(if (account == null) "Assign account" else "Change account")
             }
-            Text(details.category.label.ifBlank { "Choose a category" }, style = MaterialTheme.typography.titleSmall)
+            Text(categoryText(details.category).ifBlank { "Choose a category" }, style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 for (suggestion in suggestions) SuggestionChip(
-                    onClick = { onCategory(suggestion) }, label = { Text(suggestion.label) },
+                    onClick = { onCategory(suggestion) }, label = { Text(categoryText(suggestion)) },
                 )
             }
         }
         if (details.notes.isNotBlank()) Text(details.notes)
-        if (details.tags.isNotEmpty()) Text(details.tags.joinToString(" · "))
-        if (entry.alerts.isEmpty()) Text("Source · Manual", style = MaterialTheme.typography.bodySmall)
+        if (details.tags.isNotEmpty()) Text(details.tags.joinToString(", "))
+        if (entry.alerts.isEmpty()) Text("Added by hand", style = MaterialTheme.typography.bodySmall)
         else for (alert in entry.alerts) {
             val metadata = listOfNotNull("Kotak UPI SMS", alert.direction.label,
                 alert.suffix?.let { "••$it" }, alert.reference?.let { "Ref $it" })
-            Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+            Text(metadata.joinToString(", "), style = MaterialTheme.typography.bodySmall)
         }
         HorizontalDivider()
         Text("Receipts", style = MaterialTheme.typography.titleSmall)
@@ -259,7 +259,7 @@ internal fun DetailsSheet(
         }
         TextButton(onClick = onAddReceipt) { Text("Add receipt photo") }
         HorizontalDivider()
-        Button(onClick = onEdit, modifier = Modifier.fillMaxWidth()) { Text("Edit details") }
+        AccentButton("Edit details", onEdit, Modifier.fillMaxWidth())
         if (entry.alerts.isNotEmpty() && entry.alerts.size < 2) TextButton(onClick = onTransfer) {
             Text(if (transfer) "Link a matching alert" else "Convert to transfer")
         }
@@ -294,13 +294,13 @@ internal fun TransferSheet(
     }
     val selectedMatch = selected.takeIf { id -> eligible.any { it.id == id } }
     LedgerSheet(if (transfer) "Link a matching alert" else "Convert to transfer", onDismiss) {
-        Text(signedAmount(entry.details))
+        Text(amountText(entry.details), style = MaterialTheme.typography.titleLarge)
         if (!transfer && (entry.details.accountId == null || entry.details.direction == Direction.INCOME)) {
             AccountPicker("From account", accounts, from, { from = it; selected = null }, false, to)
-        } else Text("From · ${accounts.firstOrNull { it.id == from }?.name.orEmpty()}")
+        } else Text("From ${accounts.firstOrNull { it.id == from }?.name.orEmpty()}")
         if (!transfer && (entry.details.accountId == null || entry.details.direction == Direction.EXPENSE)) {
             AccountPicker("To account", accounts, to, { to = it; selected = null }, false, from)
-        } else Text("To · ${accounts.firstOrNull { it.id == to }?.name.orEmpty()}")
+        } else Text("To ${accounts.firstOrNull { it.id == to }?.name.orEmpty()}")
         if (from != null && to != null) {
             if (!selecting) TextButton(onClick = { selecting = true }) { Text("Link a matching alert (optional)") }
             if (selecting && eligible.isEmpty()) Text("No eligible matching alerts.")
@@ -314,19 +314,19 @@ internal fun TransferSheet(
                     onClick = { selected = match.id.takeUnless { it == selected } },
                     label = {
                         Column {
-                            Text(listOf(detail.direction.label, detail.party).filter(String::isNotBlank).joinToString(" · "))
-                            Text(metadata.joinToString(" · "), style = MaterialTheme.typography.bodySmall)
+                            Text(listOf(detail.direction.label, detail.party).filter(String::isNotBlank).joinToString(", "))
+                            Text(metadata.joinToString(", "), style = MaterialTheme.typography.bodySmall)
                         }
                     })
             }
         }
         val fromId = from
         val toId = to
-        Button(
-            onClick = { if (fromId != null && toId != null) onSave(fromId, toId, selectedMatch) },
-            enabled = fromId != null && toId != null && fromId != toId && (!transfer || selectedMatch != null),
-            modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (transfer) "Link alert" else "Save transfer") }
+        AccentButton(
+            if (transfer) "Link alert" else "Save transfer",
+            { if (fromId != null && toId != null) onSave(fromId, toId, selectedMatch) },
+            Modifier.fillMaxWidth(), fromId != null && toId != null && fromId != toId && (!transfer || selectedMatch != null),
+        )
     }
 }
 

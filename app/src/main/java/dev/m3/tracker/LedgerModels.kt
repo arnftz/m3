@@ -44,6 +44,8 @@ internal data class SmsSource(
     val suffix: String?,
     val direction: Direction,
     val time: Long,
+    /** The amount in the alert. Null for alerts saved before it was kept. */
+    val paise: Long? = null,
 )
 
 internal data class Receipt(val id: String, val name: String)
@@ -63,6 +65,8 @@ internal data class LedgerSnapshot(
     val transactions: List<Transaction> = emptyList(),
     val accounts: List<Account> = emptyList(),
     val options: Map<Direction, List<Category>> = emptyMap(),
+    /** Payees, by [counterpartyKey], whose payments are really money moved to a friend or savings account. */
+    val payeeAccounts: Map<String, Long> = emptyMap(),
 )
 
 internal fun localDate(time: Long): LocalDate =

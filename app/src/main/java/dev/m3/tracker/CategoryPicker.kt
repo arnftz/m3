@@ -4,7 +4,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.layout.Row
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.MaterialTheme
@@ -31,11 +31,15 @@ internal fun CategoryPicker(ranking: CategoryRanking, selected: Category, onSele
             for (name in names) FilterChip(
                 selected = name.equals(selected.name, ignoreCase = true),
                 onClick = { onSelect(ranking.bestIn(name)) },
-                label = { Text(name) },
+                label = { Text(categoryLabel(name)) },
             )
             AssistChip(onClick = { adding = true }, label = { Text("+ New") })
         }
-        if (subcategories.isNotEmpty()) {
+        if (adding) NewCategoryFields(categoryLabel(selected.name), onCancel = { adding = false }) {
+            adding = false
+            onSelect(it.copy(name = storedName(names, it.name)))
+        }
+        else if (subcategories.isNotEmpty()) {
             Text("Subcategory", style = MaterialTheme.typography.labelLarge)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 for (subcategory in subcategories) {
@@ -49,25 +53,21 @@ internal fun CategoryPicker(ranking: CategoryRanking, selected: Category, onSele
             }
         }
     }
-    if (adding) NewCategoryDialog(selected.name, onDismiss = { adding = false }) { adding = false; onSelect(it) }
 }
 
+/** The existing category the owner typed, which may be stored with an emoji, or else the typed name. */
+internal fun storedName(names: List<String>, typed: String): String =
+    names.firstOrNull { it.equals(typed, ignoreCase = true) || categoryLabel(it).equals(typed, ignoreCase = true) } ?: typed
+
+/** Inline rather than a dialog, because a floating window cannot open one. */
 @Composable
-private fun NewCategoryDialog(current: String, onDismiss: () -> Unit, onAdd: (Category) -> Unit) {
+private fun NewCategoryFields(current: String, onCancel: () -> Unit, onAdd: (Category) -> Unit) {
     var name by rememberSaveable { mutableStateOf(current) }
     var subcategory by rememberSaveable { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("New category") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                LedgerField("Category", name, { name = it })
-                LedgerField("Subcategory (optional)", subcategory, { subcategory = it })
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = { onAdd(Category(name.trim(), subcategory.trim())) }, enabled = name.isNotBlank()) { Text("Use") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } },
-    )
+    LedgerField("New or existing category", name, { name = it })
+    LedgerField("New subcategory (optional)", subcategory, { subcategory = it })
+    Row {
+        TextButton(onClick = { onAdd(Category(name.trim(), subcategory.trim())) }, enabled = name.isNotBlank()) { Text("Use") }
+        TextButton(onClick = onCancel) { Text("Cancel") }
+    }
 }

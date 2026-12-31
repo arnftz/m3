@@ -6,13 +6,21 @@ M³ is a personal Android money tracker for India. The everyday workflow should 
 
 When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
 
-## Status (31 December 2026, version 0.3.0)
+## Status (31 December 2026, version 0.4.0)
 
-The milestone below is built, with one change the owner asked for: **every** new payment opens a popup, including repeat payees. `PaymentPopupActivity` is a translucent activity in its own task, launched from the SMS receiver with "display over other apps" access. It shows the saved details, preselects the likeliest category and subcategory, and takes a typed note. `PaymentPrompt` also posts a notification, which stays if the popup can't appear. `rankCategories` in `Categories.kt` does the guessing.
+Built and tested on the emulator; 0.4.0 still has to be installed on the owner's phone and confirmed with a real payment.
 
-The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. History comes in through Accounts > Import history file (`LedgerImport.kt`, JSON format `m3-import` version 1). Keep import files out of Git. The owner chose not to import old history: the ledger starts fresh for 2027, so guesses begin empty and build from new payments.
+**Popup.** Every new payment opens a card, including repeat payees. `PaymentOverlay` shows it as a floating window (`TYPE_APPLICATION_OVERLAY`), because OxygenOS blocks activities started from the background even with "display over other apps". Dialogs and dropdowns cannot open from that window. Apps such as Google Pay can hide floating windows, so the card may only appear after leaving them. `PaymentPrompt` also posts a notification, removed once the card has focus. `PaymentPopupActivity` shows the same card from the notification or a Sort button. `PaymentCard.kt` is the card: one tap saves, then Undo, and it closes itself after five seconds.
 
-Still to do: confirm the popup on the owner's phone with a real payment; a quick "someone owes me" split into the Debt account; copy, bookmarks and a widget; hiding or renaming categories.
+**Spending, Friend or Savings.** Money lent or saved is a transfer to a `DEBT` or `SAVINGS` account, one account per friend, so it never counts as spending. `payee_accounts` remembers such payees; the popup suggests them again but never files them without a tap.
+
+**Design.** The owner picked a mix of three mock-ups: daily bars on Home, a treemap on Spending, a bubble calendar in Payments and one-tap tiles in the popup, all in one style (white, near-black ink, bright green fills, Familjen Grotesk). Do not copy Dato Khata's look. `LedgerTheme.kt` and `LedgerIcons.kt` hold the style. Bright green is a fill only; text uses `colorScheme.primary` or `ledger.income`. Category names keep their emoji in storage but are shown without it.
+
+**Backup.** `Backup.kt` writes a zip of the database and receipts to a folder the owner picks, weekly when the app opens, plus restore and CSV export. The files are not encrypted.
+
+The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
+
+Next: budgets (after January gives a baseline), splitting a payment (`sms_sources.paise` keeps the original amount for this), checking the balance against the bank, then savings goals, refunds and recurring payments.
 
 ## Next milestone (built, kept for its rules)
 
@@ -32,26 +40,27 @@ Start with an Android notification channel and direct actions. A high-importance
 
 ## Current implementation
 
-Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.3.0` (code 3), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.4.0` (code 5), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
 
 | File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
 | --- | --- |
 | `KotakSmsReceiver.kt` | Receives new telephony SMS broadcasts, reassembles parts, parses them, and saves on a single worker. |
 | `KotakParser.kt` | Parses supported Kotak UPI debit/credit templates, amounts, payees, references, and masked account suffixes. |
 | `Ledger.kt` and `LedgerModels.kt` | Database migration, CRUD, learned category and account mappings, review flags, transfers, and account balances. |
-| `TransactionScreen.kt` | Ledger screen, monthly cash flow, search, review queue, account filter, and routes to edit sheets. |
+| `TransactionScreen.kt` | App shell: bottom bar, shared month, permissions, and routes to sheets. |
+| `HomeScreen.kt`, `PaymentsScreen.kt`, `SpendingScreen.kt`, `AccountsScreen.kt` | The four tabs. `LedgerComponents.kt` holds shared rows, buttons and formatting; `Insights.kt` the month totals. |
 | `TransactionSheets.kt` and `AccountSheets.kt` | Entry and transfer editors, category and account assignment, account setup, and receipt UI. |
 | `ReceiptFiles.kt` | Copies selected receipt images into app-private files and handles preview and removal. |
 | `MainActivity.kt` and `LedgerTheme.kt` | Entry point and current Compose theme. |
 
 ### Data and behavior to preserve
 
-- `ledger.db` schema version 3 migrates versions 1 and 2 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, and `receipts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
+- `ledger.db` schema version 4 migrates versions 1 to 3 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, `receipts`, and `payee_accounts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
 - `categories` remembers the last explicit category and subcategory for a normalized payee and direction. Editing an older entry’s notes or other unrelated details preserves the newer learned rule. An unknown category or unknown SMS account can independently put a record into review.
 - Account mappings use the masked bank suffix. Confirming a mapping can resolve other matching pending records. Alerts with no suffix are routed only if the owner has explicitly selected a default. Accounts can have dated opening balances.
 - `sms_sources` keeps parsed source metadata and a unique deduplication key. A reference-based key incorporates direction so opposite legs can share a reference. Without a reference the receiver uses the SMS timestamp and a hash. Deleted or merged records retain the source key needed to avoid replay. Raw SMS bodies, receipts, and actual transaction data belong on-device.
 - A captured debit or credit can be converted into a transfer. The owner chose to link an optional matching opposite-direction alert manually, during conversion or later. Both source references are preserved. Transfers affect both account balances once and are excluded from income and expense totals.
-- Accounts, editable details, notes, free-form tags, receipt images, manual transfers, and basic monthly cash flow already exist. Calendar and period reports, budget tracking, backup/restore, and spreadsheet export are later work.
+- Accounts, editable details, notes, free-form tags, receipt images, manual transfers, and basic monthly cash flow already exist. Budgets and longer period reports are later work.
 
 ## Build and test
 

@@ -9,14 +9,31 @@ import androidx.core.content.contentValuesOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
+import java.io.File
 import java.time.LocalDate
 
-internal class Ledger private constructor(context: Context, name: String = "ledger.db") :
-    SQLiteOpenHelper(context.applicationContext, name, null, 3) {
+internal class Ledger private constructor(
+    context: Context,
+    name: String,
+    /** Where the receipt photos of this database live. */
+    val receiptFiles: File,
+) : SQLiteOpenHelper(context.applicationContext, name, null, SCHEMA) {
+
+    private val databaseFile = context.applicationContext.getDatabasePath(name)
+    private val replaced = File(databaseFile.path + ".old")
+    private val replacedReceipts = File(receiptFiles.path + ".old")
+    private val restoring = File(databaseFile.path + ".restoring")
+    private val undos = mutableMapOf<String, Undo>()
+    private val createdAccounts = mutableSetOf<Long>()
 
     private val mutableSnapshot = MutableStateFlow(LedgerSnapshot())
     val snapshot = mutableSnapshot.asStateFlow()
     private var loaded = false
+
+    // Runs before the database is first opened.
+    init {
+        rollBackRestore()
+    }
 
     override fun onConfigure(db: SQLiteDatabase) = db.setForeignKeyConstraintsEnabled(true)
 
@@ -35,11 +52,22 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         )
         upgradeToDetails(db)
         upgradeToNotes(db)
+        upgradeToPayees(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) upgradeToDetails(db)
         if (oldVersion < 3) upgradeToNotes(db)
+        if (oldVersion < 4) upgradeToPayees(db)
+    }
+
+    private fun upgradeToPayees(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE payee_accounts (
+                party TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id)
+            )""",
+        )
+        db.execSQL("ALTER TABLE sms_sources ADD COLUMN paise INTEGER")
     }
 
     private fun upgradeToNotes(db: SQLiteDatabase) {
@@ -117,8 +145,12 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
                 getString(4)?.let(LocalDate::parse), getInt(5) != 0)
         }
         val alerts = db.queryRows(
-            "SELECT entry_id, sms_key, reference, suffix, direction, received_at FROM sms_sources WHERE entry_id IS NOT NULL ORDER BY rowid",
-        ) { getLong(0) to SmsSource(getString(1), getString(2), getString(3), Direction.valueOf(getString(4)), getLong(5)) }
+            """SELECT entry_id, sms_key, reference, suffix, direction, received_at, paise FROM sms_sources
+                WHERE entry_id IS NOT NULL ORDER BY rowid""",
+        ) {
+            getLong(0) to SmsSource(getString(1), getString(2), getString(3), Direction.valueOf(getString(4)), getLong(5),
+                nullableLong(6))
+        }
             .groupBy({ it.first }, { it.second })
         val receipts = db.queryRows("SELECT entry_id, id, name FROM receipts ORDER BY rowid") {
             getLong(0) to Receipt(getString(1), getString(2))
@@ -138,7 +170,8 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         val options = db.queryRows("SELECT direction, name, subcategory FROM category_options ORDER BY id") {
             Direction.valueOf(getString(0)) to Category(getString(1), getString(2))
         }.groupBy({ it.first }, { it.second })
-        mutableSnapshot.value = LedgerSnapshot(entries, accounts, options)
+        val payees = db.queryRows("SELECT party, account_id FROM payee_accounts") { getString(0) to getLong(1) }.toMap()
+        mutableSnapshot.value = LedgerSnapshot(entries, accounts, options, payees)
         loaded = true
     }
 
@@ -158,7 +191,7 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         val category = Category(input.category.name.trim(), input.category.subcategory.trim())
         val categoryChoiceChanged = previous == null || previous.category != category ||
             previous.direction != details.direction || counterpartyKey(previous.party) != counterpartyKey(details.party)
-        if (category.name.isNotBlank() && categoryChoiceChanged) remember(db, details)
+        if (category.name.isNotBlank() && categoryChoiceChanged) rememberSpending(db, details)
         offer(db, details.direction, category)
         savedId
     }
@@ -173,15 +206,16 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
                 WHERE k.suffix = ? AND a.archived = 0""",
             arrayOf(payment.accountSuffix.orEmpty()),
         ) { getLong(0) }.firstOrNull()
-        val entry = EntryDetails(
-            payment.amount, payment.direction, payment.counterparty,
-            learnedCategory(db, payment.counterparty, payment.direction), time, account,
-        )
+        // Money to a friend or savings is only suggested, so it stays unfinished until the owner says so.
+        val category = if (payeeAccount(db, payment.counterparty) != null) Category()
+        else learnedCategory(db, payment.counterparty, payment.direction)
+        val entry = EntryDetails(payment.amount, payment.direction, payment.counterparty, category, time, account)
         val id = db.insertOrThrow("entries", null, entry.values())
         db.insertOrThrow(
             "sms_sources", null,
             contentValuesOf("sms_key" to key, "entry_id" to id, "reference" to payment.reference,
-                "suffix" to payment.accountSuffix, "direction" to payment.direction.name, "received_at" to time),
+                "suffix" to payment.accountSuffix, "direction" to payment.direction.name, "received_at" to time,
+                "paise" to payment.amount),
         )
         id
     }
@@ -196,12 +230,230 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         require(category.name.isNotBlank())
         require(accountId == null || snapshot.value.accounts.any { it.id == accountId })
         val details = entry.details.copy(category = category, note = note, accountId = accountId ?: entry.details.accountId)
-        db.update("entries", details.values(), "id = ?", arrayOf(id.toString()))
-        remember(db, details)
-        offer(db, details.direction, category)
         val suffix = entry.alerts.first { it.key == key }.suffix
-        if (accountId != null && entry.details.accountId == null && suffix != null) mapSuffix(db, suffix, accountId)
+        val mapping = suffix.takeIf { accountId != null && entry.details.accountId == null }
+        val undo = undos[key] ?: undoState(db, entry, mapping, accountId)
+        db.update("entries", details.values(), "id = ?", arrayOf(id.toString()))
+        rememberSpending(db, details)
+        offer(db, details.direction, category)
+        if (accountId != null && mapping != null) mapSuffix(db, mapping, accountId)
+        undos[key] = undo
         true
+    }
+
+    /**
+     * Records a payment as money moved to or from a friend or savings account, and remembers that for the payee.
+     * Money sent goes from the bank account to the other one, money received the opposite way.
+     */
+    @Synchronized
+    fun completeAsTransfer(
+        id: Long, key: String, bankAccountId: Long, otherName: String, otherType: AccountType, note: String,
+    ): Boolean = write { db ->
+        val entry = findPayment(id, key) ?: return@write false
+        require(otherType == AccountType.DEBT || otherType == AccountType.SAVINGS)
+        val name = otherName.trim()
+        require(name.isNotEmpty()) { "Enter a name." }
+        require(snapshot.value.accounts.any { it.id == bankAccountId })
+        val existing = snapshot.value.accounts.firstOrNull { it.name.equals(name, ignoreCase = true) }
+        require(existing == null || existing.type == otherType) {
+            "${existing?.name} is already a ${existing?.type?.label?.lowercase()} account. Use another name."
+        }
+        require(existing?.id != bankAccountId) { "Choose a different bank account." }
+        val suffix = entry.alerts.first { it.key == key }.suffix
+        val mapping = suffix.takeIf { entry.details.accountId == null }
+        var undo = undos[key] ?: undoState(db, entry, mapping, bankAccountId)
+        val other = existing?.id ?: db.insertOrThrow("accounts", null,
+            contentValuesOf("name" to name, "type" to otherType.name)).also { createdAccounts += it }
+        if (existing?.archived == true) {
+            db.update("accounts", contentValuesOf("archived" to false), "id = ?", arrayOf(other.toString()))
+            undo = undo.copy(archived = other)
+        }
+        val received = entry.details.direction == Direction.INCOME
+        val transfer = entry.details.copy(
+            direction = Direction.TRANSFER, category = Category(), note = note,
+            accountId = if (received) other else bankAccountId,
+            destinationId = if (received) bankAccountId else other,
+        )
+        db.update("entries", transfer.values(), "id = ?", arrayOf(id.toString()))
+        val party = counterpartyKey(entry.details.party)
+        if (party.isNotEmpty()) {
+            db.insertWithOnConflict("payee_accounts", null,
+                contentValuesOf("party" to party, "account_id" to other), SQLiteDatabase.CONFLICT_REPLACE)
+            db.delete("categories", "party = ? AND direction = ?", arrayOf(party, entry.details.direction.name))
+        }
+        if (mapping != null) mapSuffix(db, mapping, bankAccountId)
+        undos[key] = undo
+        true
+    }
+
+    /** The entry as it was before the popup first saved it, while that save can still be undone. */
+    @Synchronized
+    fun beforeSave(key: String): Transaction? = undos[key]?.before
+
+    @Synchronized
+    fun forgetUndo(key: String) {
+        undos.remove(key)
+    }
+
+    /**
+     * Puts a saved payment and the rules learned from it back. Returns false, changing nothing, when the entry
+     * no longer has exactly the alerts it had, or this process no longer knows what was saved.
+     */
+    @Synchronized
+    fun undoPayment(before: Transaction, key: String): Boolean = write { db ->
+        val undo = undos[key]?.takeIf { it.before.id == before.id } ?: return@write false
+        val current = snapshot.value.transactions.firstOrNull { it.id == before.id } ?: return@write false
+        val keys = current.alerts.map { it.key }
+        if (key !in keys || keys.toSet() != before.alerts.map { it.key }.toSet()) return@write false
+        db.update("entries", before.details.values(), "id = ?", arrayOf(before.id.toString()))
+        val party = counterpartyKey(before.details.party)
+        if (party.isNotEmpty()) {
+            val direction = before.details.direction.name
+            db.delete("categories", "party = ? AND direction = ?", arrayOf(party, direction))
+            undo.category?.let {
+                db.insertOrThrow("categories", null, contentValuesOf("party" to party, "direction" to direction,
+                    "category" to it.name, "subcategory" to it.subcategory))
+            }
+            db.delete("payee_accounts", "party = ?", arrayOf(party))
+            undo.payee?.let {
+                db.insertOrThrow("payee_accounts", null, contentValuesOf("party" to party, "account_id" to it))
+            }
+        }
+        if (undo.suffix != null) {
+            // A mapping changed somewhere else since the save is left alone.
+            val unchanged = db.delete("kotak_accounts", "suffix = ? AND account_id = ?",
+                arrayOf(undo.suffix, undo.mappedTo.toString())) == 1
+            if (unchanged) undo.suffixAccount?.let {
+                db.insertOrThrow("kotak_accounts", null, contentValuesOf("suffix" to undo.suffix, "account_id" to it))
+            }
+            for (other in undo.assigned) db.execSQL(
+                """UPDATE entries SET account_id = NULL WHERE id = ? AND account_id = ? AND direction <> 'TRANSFER'
+                    AND id IN (SELECT entry_id FROM sms_sources WHERE suffix = ?)""",
+                arrayOf(other, undo.mappedTo, undo.suffix),
+            )
+        }
+        undo.archived?.let { db.update("accounts", contentValuesOf("archived" to true), "id = ?", arrayOf(it.toString())) }
+        val touched = listOfNotNull(current.details.accountId, current.details.destinationId, undo.mappedTo)
+        for (account in touched.distinct().filter { it in createdAccounts }) {
+            val gone = db.delete(
+                "accounts",
+                """id = ? AND opening_paise IS NULL
+                    AND id NOT IN (SELECT account_id FROM entries WHERE account_id IS NOT NULL)
+                    AND id NOT IN (SELECT destination_id FROM entries WHERE destination_id IS NOT NULL)
+                    AND id NOT IN (SELECT account_id FROM kotak_accounts)
+                    AND id NOT IN (SELECT account_id FROM payee_accounts)""",
+                arrayOf(account.toString()),
+            )
+            if (gone == 1) createdAccounts -= account
+        }
+        undos.remove(key)
+        true
+    }
+
+    /** Changes only the note, for any kind of entry that still owns this alert. */
+    @Synchronized
+    fun setNote(id: Long, key: String, note: String): Boolean = write { db ->
+        if (snapshot.value.transactions.none { entry -> entry.id == id && entry.alerts.any { it.key == key } }) {
+            return@write false
+        }
+        db.update("entries", contentValuesOf("note" to note.trim()), "id = ?", arrayOf(id.toString())) == 1
+    }
+
+    private fun undoState(db: SQLiteDatabase, entry: Transaction, suffix: String?, mappedTo: Long?): Undo {
+        val details = entry.details
+        val category = learnedCategory(db, details.party, details.direction).takeIf { it.name.isNotBlank() }
+        val payee = payeeAccount(db, details.party)
+        if (suffix == null || mappedTo == null) return Undo(entry, category, payee)
+        val suffixAccount = db.queryRows("SELECT account_id FROM kotak_accounts WHERE suffix = ?", arrayOf(suffix)) {
+            getLong(0)
+        }.firstOrNull()
+        val assigned = if (suffix.isEmpty()) emptyList() else db.queryRows(
+            """SELECT id FROM entries WHERE account_id IS NULL AND direction <> 'TRANSFER'
+                AND id IN (SELECT entry_id FROM sms_sources WHERE suffix = ?)""",
+            arrayOf(suffix),
+        ) { getLong(0) }
+        return Undo(entry, category, payee, suffix, suffixAccount, mappedTo, assigned)
+    }
+
+    private fun payeeAccount(db: SQLiteDatabase, party: String): Long? =
+        if (party.isBlank()) null
+        else db.queryRows("SELECT account_id FROM payee_accounts WHERE party = ?", arrayOf(counterpartyKey(party))) {
+            getLong(0)
+        }.firstOrNull()
+
+    /** A category chosen by the owner: the payee is spending or income again, not a friend or savings. */
+    private fun rememberSpending(db: SQLiteDatabase, entry: EntryDetails) {
+        if (entry.direction == Direction.TRANSFER) return
+        if (entry.party.isNotBlank()) db.delete("payee_accounts", "party = ?", arrayOf(counterpartyKey(entry.party)))
+        remember(db, entry)
+    }
+
+    /**
+     * Copies the whole database to [target] and returns the ids of its receipts. Closing the database first puts
+     * every committed row in the one file, and no write can start while this holds the lock.
+     */
+    @Synchronized
+    fun copyDatabase(target: File): List<String> {
+        refresh()
+        writableDatabase.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { it.moveToFirst() }
+        close()
+        check(File(databaseFile.path + "-wal").length() == 0L) { "The database is busy. Try again." }
+        databaseFile.copyTo(target, overwrite = true)
+        return snapshot.value.transactions.flatMap { entry -> entry.receipts.map { it.id } }
+    }
+
+    /**
+     * Swaps in an already checked database and receipt folder. The current ones are kept aside until the new
+     * database has loaded, and put back on any failure, including the process dying part way.
+     */
+    @Synchronized
+    fun replaceData(database: File, receipts: File) {
+        require(database.isFile && receipts.isDirectory)
+        ensureLoaded()
+        close()
+        deleteDatabaseFiles(replaced)
+        replacedReceipts.deleteRecursively()
+        check(!replaced.exists() && !replacedReceipts.exists())
+        restoring.createNewFile()
+        try {
+            moveDatabaseFiles(databaseFile, replaced)
+            if (receiptFiles.exists()) check(receiptFiles.renameTo(replacedReceipts))
+            moveDatabaseFiles(database, databaseFile)
+            check(receipts.renameTo(receiptFiles))
+            refresh()
+            check(restoring.delete())
+        } catch (failure: Throwable) {
+            close()
+            rollBackRestore()
+            refresh()
+            throw failure
+        }
+        undos.clear()
+        createdAccounts.clear()
+        deleteDatabaseFiles(replaced)
+        replacedReceipts.deleteRecursively()
+    }
+
+    private fun rollBackRestore() {
+        if (!restoring.exists()) return
+        if (replaced.exists()) deleteDatabaseFiles(databaseFile)
+        moveDatabaseFiles(replaced, databaseFile)
+        if (replacedReceipts.exists()) {
+            receiptFiles.deleteRecursively()
+            check(replacedReceipts.renameTo(receiptFiles))
+        }
+        restoring.delete()
+    }
+
+    private fun moveDatabaseFiles(from: File, to: File) {
+        for (suffix in databaseSuffixes) {
+            val file = File(from.path + suffix)
+            if (file.exists()) check(file.renameTo(File(to.path + suffix))) { "Could not move the database." }
+        }
+    }
+
+    private fun deleteDatabaseFiles(database: File) {
+        for (suffix in databaseSuffixes) File(database.path + suffix).delete()
     }
 
     fun findPayment(id: Long, key: String): Transaction? = snapshot.value.transactions.firstOrNull { entry ->
@@ -260,7 +512,7 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         require(entry.direction != Direction.TRANSFER && category.name.isNotBlank())
         db.update("entries", contentValuesOf("category" to category.name.trim(),
             "subcategory" to category.subcategory.trim()), "id = ?", arrayOf(id.toString()))
-        remember(db, entry.copy(category = category))
+        rememberSpending(db, entry.copy(category = category))
         offer(db, entry.direction, category)
     }
 
@@ -303,6 +555,17 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
             db.update("sms_sources", newParent, "entry_id = ?", oldParent)
             db.update("receipts", newParent, "entry_id = ?", oldParent)
             db.delete("entries", "id = ?", oldParent)
+        }
+    }
+
+    /** The account with this name, created as a bank account if there is none. */
+    @Synchronized
+    fun bankAccount(name: String): Long {
+        fun find() = snapshot.value.accounts.firstOrNull { it.name.equals(name.trim(), ignoreCase = true) }?.id
+        ensureLoaded()
+        return find() ?: run {
+            saveAccount(null, name, AccountType.BANK, null, null)
+            checkNotNull(find()).also { createdAccounts += it }
         }
     }
 
@@ -385,14 +648,31 @@ internal class Ledger private constructor(context: Context, name: String = "ledg
         return result
     }
 
+    private data class Undo(
+        val before: Transaction,
+        val category: Category?,
+        val payee: Long?,
+        val suffix: String? = null,
+        val suffixAccount: Long? = null,
+        val mappedTo: Long? = null,
+        val assigned: List<Long> = emptyList(),
+        val archived: Long? = null,
+    )
+
     companion object {
+        const val SCHEMA = 4
+        private val databaseSuffixes = listOf("", "-journal", "-wal", "-shm")
+
         @Volatile private var instance: Ledger? = null
 
         fun of(context: Context): Ledger = instance ?: synchronized(this) {
-            instance ?: Ledger(context).also { instance = it }
+            instance ?: Ledger(context, "ledger.db", File(context.applicationContext.filesDir, "receipts"))
+                .also { instance = it }
         }
 
-        internal fun forDatabase(context: Context, name: String): Ledger = Ledger(context, name)
+        /** A separate database with its own receipt folder, so it can never touch the real ones. */
+        internal fun forDatabase(context: Context, name: String): Ledger =
+            Ledger(context, name, File(context.getDatabasePath(name).path + "-receipts"))
     }
 }
 

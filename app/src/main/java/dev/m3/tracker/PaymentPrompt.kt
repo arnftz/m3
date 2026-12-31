@@ -13,6 +13,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
+import java.math.BigDecimal
 
 /** Asks for the details of a payment that has already been saved. */
 internal object PaymentPrompt {
@@ -27,15 +28,13 @@ internal object PaymentPrompt {
 
     fun show(context: Context, id: Long, key: String) {
         val entry = Ledger.of(context).findPayment(id, key) ?: return
-        val intent = Intent(context, PaymentPopupActivity::class.java)
+        val intent = PaymentPopupActivity.intent(context, listOf(PendingPayment(id, key)))
             .setData(Uri.fromParts("m3-payment", key, null))
-            .putExtra(PaymentPopupActivity.ENTRY_ID, id)
-            .putExtra(PaymentPopupActivity.ALERT_KEY, key)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         val popUp = canPopUp(context)
-        // The notification stays until the popup is actually on screen, in case the phone blocks or delays it.
+        // The notification stays until the popup is actually in front, in case something hides or delays it.
         if (canNotify(context)) runCatching { notify(context, entry, key, intent, quiet = popUp) }
-        if (popUp) runCatching { context.startActivity(intent) }
+        if (popUp) PaymentOverlay.show(context, PendingPayment(id, key))
     }
 
     fun dismiss(context: Context, key: String) = NotificationManagerCompat.from(context).cancel(key, NOTIFICATION_ID)
@@ -51,9 +50,13 @@ internal object PaymentPrompt {
         fun builder() = NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_payment)
         val details = entry.details
         val party = details.party.ifBlank { "Unknown payee" }
+        val amount = (if (details.direction == Direction.INCOME) "+" else "") +
+            formatInr(BigDecimal.valueOf(details.paise, 2))
+        val category = listOf(details.category.name, details.category.subcategory)
+            .filter(String::isNotBlank).joinToString(", ", transform = ::categoryLabel)
         manager.notify(key, NOTIFICATION_ID, builder()
-            .setContentTitle("${signedAmount(details)} · $party")
-            .setContentText(details.category.label.ifBlank { "Tap to choose a category" })
+            .setContentTitle("$amount, $party")
+            .setContentText(category.ifBlank { "Tap to choose a category" })
             .setContentIntent(PendingIntent.getActivity(context, 0, intent,
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
