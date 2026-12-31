@@ -215,6 +215,8 @@ internal fun DetailsSheet(
     onViewReceipt: (Receipt) -> Unit,
     onRemoveReceipt: (Receipt) -> Unit,
     onDelete: () -> Unit,
+    repeats: String? = null,
+    onRepeats: () -> Unit = {},
 ) {
     val details = entry.details
     val transfer = details.direction == Direction.TRANSFER
@@ -260,6 +262,7 @@ internal fun DetailsSheet(
         TextButton(onClick = onAddReceipt) { Text("Add receipt photo") }
         HorizontalDivider()
         AccentButton("Edit details", onEdit, Modifier.fillMaxWidth())
+        if (repeats != null) TextButton(onClick = onRepeats) { Text(repeats) }
         if (entry.alerts.distinctBy { it.direction }.size == 1) TextButton(onClick = onTransfer) {
             Text(if (transfer) "Link a matching alert" else "Convert to transfer")
         }
