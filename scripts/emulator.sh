@@ -24,7 +24,7 @@ device() { "$ANDROID_HOME/platform-tools/adb" -s "$serial" "$@"; }
 # One build at a time: two at once can use up the memory of a small laptop.
 gradle() {
     flock "$toolchain_dir/build.lock" "$toolchain_dir/gradle-8.9/bin/gradle" --project-dir "$project_dir" \
-        --offline --console=plain -q "$@"
+        --offline --console=plain --warn "$@"
 }
 
 only_emulator() {

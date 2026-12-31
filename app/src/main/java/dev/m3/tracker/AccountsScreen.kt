@@ -110,10 +110,7 @@ private fun AccountRow(
                 else -> when {
                     result == null -> account.type.label
                     result.matches -> "${account.type.label}, ${checkedAgo(result.check.time, today)}, matches"
-                    else -> differenceText(account.type, result.difference).let {
-                        val short = if (it.startsWith("M³ has ")) it.removePrefix("M³ has ") else it.replaceFirstChar(Char::lowercase)
-                        "${account.type.label}, $short"
-                    }
+                    else -> differenceText(account.type, result.difference)
                 }
             }
             if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant,
