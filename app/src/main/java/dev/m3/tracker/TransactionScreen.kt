@@ -170,6 +170,8 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
     }
 
     LaunchedEffect(ledger) { withContext(Dispatchers.IO) { ledger.refresh(); backUpIfDue(context.applicationContext, ledger) } }
+    // Apart from the backup, so a failure in one does not stop the other.
+    LaunchedEffect(ledger) { withContext(Dispatchers.IO) { RecurringReminder.schedule(context.applicationContext) } }
 
     val month = pickedMonth?.let(YearMonth::parse)?.takeIf { it <= YearMonth.from(today) } ?: YearMonth.from(today)
     val onMonth = { chosen: YearMonth -> pickedMonth = chosen.takeIf { it < YearMonth.from(today) }?.toString() }
@@ -210,6 +212,18 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         else -> null
     }
 
+    fun saveRule(
+        id: Long?, party: String, title: String, paise: Long, every: Every, anchor: LocalDate,
+        active: Boolean = true, after: () -> Unit = {},
+    ) = change(after) {
+        ledger.saveRecurring(id, party, title, paise, every, anchor, active)
+        RecurringReminder.schedule(context.applicationContext)
+    }
+    fun stopRule(id: Long, after: () -> Unit = {}) = change(after) {
+        ledger.setRecurringActive(id, false)
+        RecurringReminder.schedule(context.applicationContext)
+    }
+
     BackHandler(tab != Tab.HOME) { tab = Tab.HOME }
     val tabStates = rememberSaveableStateHolder()
 
@@ -228,6 +242,9 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                         onSort = ::sort, onOpen = open,
                         onAllPayments = { showPayments(null, Filter.ALL) },
                         onBudgets = { tab = Tab.SPENDING },
+                        onRecurring = { sheet = "recurring" },
+                        onRemind = { saveRule(null, it.party, it.title, it.paise, it.every, it.anchor) },
+                        onDeclineRepeat = { saveRule(null, it.party, it.title, it.paise, it.every, it.anchor, active = false) },
                     )
                     Tab.PAYMENTS -> PaymentsScreen(
                         snapshot, month, today, search, filter, accountFilter, calendar, focusSearch, onMonth,
@@ -274,8 +291,20 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 onViewReceipt = { previewId = it.id; sheet = "preview" },
                 onRemoveReceipt = { removingReceiptId = it.id; sheet = null },
                 onDelete = { deletingId = entry.id; sheet = null },
+                repeats = repeatsLabel(entry, snapshot.recurring),
+                onRepeats = { sheet = "repeats" },
             )
         }
+        "repeats" -> selected?.let { entry ->
+            RepeatPaymentSheet(entry, snapshot.recurring, { sheet = "details" },
+                onSave = { id, party, title, paise, every, anchor ->
+                    saveRule(id, party, title, paise, every, anchor) { sheet = "details" }
+                },
+                onStop = { stopRule(it) { sheet = "details" } })
+        }
+        "recurring" -> RecurringSheet(snapshot, today, { sheet = null },
+            onSave = { id, party, title, paise, every, anchor -> saveRule(id, party, title, paise, every, anchor) },
+            onStop = { stopRule(it) })
         "edit" -> selected?.let { entry ->
             EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }) { details, _ ->
                 change(after = { sheet = "details" }) { ledger.save(entry.id, details) }

@@ -800,6 +800,26 @@ internal class Ledger private constructor(
         offer(db, direction, category)
     }
 
+    /** A party has one rule. Saving replaces it, running again unless [active] is false. */
+    @Synchronized
+    fun saveRecurring(
+        id: Long?, party: String, title: String, paise: Long, every: Every, anchor: LocalDate, active: Boolean = true,
+    ) = write { db ->
+        require(party.isNotBlank() && title.isNotBlank() && paise > 0)
+        val target = id ?: snapshot.value.recurring.firstOrNull { it.party == party && it.every == every }?.id
+        db.delete("recurring", "party = ? OR id = ?", arrayOf(party, (target ?: -1).toString()))
+        db.insertOrThrow("recurring", null, contentValuesOf("id" to target, "party" to party, "title" to title.trim(),
+            "paise" to paise, "every" to every.name, "anchor" to anchor.toString(), "active" to active))
+    }
+
+    @Synchronized
+    fun setRecurringActive(id: Long, active: Boolean) = write { db ->
+        db.update("recurring", contentValuesOf("active" to active), "id = ?", arrayOf(id.toString()))
+    }
+
+    @Synchronized
+    fun deleteRecurring(id: Long) = write { db -> db.delete("recurring", "id = ?", arrayOf(id.toString())) }
+
     @Synchronized
     fun archive(id: Long, archived: Boolean) = write { db ->
         db.update("accounts", contentValuesOf("archived" to archived), "id = ?", arrayOf(id.toString()))

@@ -60,6 +60,9 @@ internal fun HomeScreen(
     onOpen: (Transaction) -> Unit,
     onAllPayments: () -> Unit,
     onBudgets: () -> Unit = {},
+    onRecurring: () -> Unit = {},
+    onRemind: (RepeatSuggestion) -> Unit = {},
+    onDeclineRepeat: (RepeatSuggestion) -> Unit = {},
 ) {
     val transactions = snapshot.transactions
     val summary = remember(transactions, month) { summarize(transactions, month) }
@@ -97,6 +100,7 @@ internal fun HomeScreen(
                 }
                 if (setup != null) ActionStrip(setup.title, setup.action, setup.run, Modifier.padding(top = 16.dp), setup.detail)
                 if (review != null) ActionStrip(review, "Sort", onSort, Modifier.padding(top = 16.dp))
+                ComingUp(snapshot, today, onRecurring, onRemind, onDeclineRepeat)
             }
         }
         if (entries.isEmpty()) item(key = "empty") {
@@ -110,6 +114,7 @@ internal fun HomeScreen(
         if (entries.size > RECENT) item(key = "all") {
             TextButton(onClick = onAllPayments, Modifier.fillMaxWidth()) { Text("See all ${entries.size} payments") }
         }
+        item(key = "recurring") { RepeatingLink(snapshot, today, onRecurring) }
     }
 }
 
