@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Builds, tests and looks at M³ on a local emulator. It never talks to a real phone.
+set -euo pipefail
+
+project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+toolchain_dir="$project_dir/.android-dev"
+export ANDROID_HOME="$toolchain_dir/sdk" ANDROID_SDK_ROOT="$toolchain_dir/sdk"
+export GRADLE_USER_HOME="$toolchain_dir/gradle-cache"
+export ANDROID_USER_HOME="$toolchain_dir/avd-user" ANDROID_AVD_HOME="$toolchain_dir/avd"
+port=5580
+serial="emulator-$port"
+avd=m3_demo
+image='system-images;android-35;default;x86_64'
+package=dev.m3.tracker
+shots="$toolchain_dir/shots"
+apk="$project_dir/app/build/outputs/apk/debug/app-debug.apk"
+test_apk="$project_dir/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+
+device() { "$ANDROID_HOME/platform-tools/adb" -s "$serial" "$@"; }
+
+only_emulator() {
+    [[ "$(device shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r')" == 1 ||
+       "$(device shell getprop ro.boot.qemu 2>/dev/null | tr -d '\r')" == 1 ]] ||
+        { echo "$serial is not a running emulator. Run: bash scripts/emulator.sh start" >&2; exit 1; }
+}
+
+case "${1:-}" in
+setup)
+    mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+    sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+    (yes || true) | "$sdkmanager" --sdk_root="$ANDROID_HOME" emulator "$image" >/dev/null
+    echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name "$avd" --package "$image" --device pixel_6
+    ;;
+start) # Stays in the foreground; run it in the background.
+    exec "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot \
+        -gpu swiftshader -memory 1664 -cores 2
+    ;;
+wait)
+    for _ in {1..150}; do
+        [[ "$(device shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" == 1 ]] && { only_emulator; echo booted; exit 0; }
+        sleep 2
+    done
+    echo "The emulator did not start." >&2; exit 1
+    ;;
+build)
+    "$toolchain_dir/gradle-8.9/bin/gradle" --project-dir "$project_dir" --offline --console=plain -q \
+        :app:assembleDebug :app:assembleDebugAndroidTest
+    ;;
+install)
+    only_emulator
+    device install -r "$apk"
+    for permission in RECEIVE_SMS POST_NOTIFICATIONS CAMERA; do
+        device shell pm grant "$package" "android.permission.$permission"
+    done
+    device shell appops set "$package" SYSTEM_ALERT_WINDOW allow
+    ;;
+test) # Uses its own test databases, so seeded data stays.
+    only_emulator
+    device install -r "$apk" >/dev/null
+    device install -r -t "$test_apk" >/dev/null
+    result=$(device shell am instrument -w "$package.test/$package.LedgerUpgradeTest" | tr -d '\r')
+    echo "$result"
+    grep -q 'INSTRUMENTATION_CODE: -1' <<<"$result"
+    ;;
+seed)
+    only_emulator
+    python3 "$project_dir/scripts/seed-demo.py" "$ANDROID_HOME/platform-tools/adb" "$serial"
+    ;;
+open)
+    only_emulator
+    device shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -n $package/.MainActivity" | grep -E 'Status|TotalTime'
+    ;;
+tap) # tap "Text on screen": taps the first element whose text or description matches.
+    only_emulator
+    device shell uiautomator dump /sdcard/window.xml >/dev/null
+    point=$(device exec-out cat /sdcard/window.xml | python3 -c '
+import re, sys, xml.etree.ElementTree as tree
+want = sys.argv[1]
+nodes = list(tree.fromstring(sys.stdin.read()).iter("node"))
+def words(n): return [n.get("text", ""), n.get("content-desc", "")]
+found = [n for n in nodes if want in words(n)] or [n for n in nodes if any(want in w for w in words(n))]
+if not found: sys.exit("Not on screen: " + want)
+a, b, c, d = map(int, re.findall(r"\d+", found[0].get("bounds")))
+print((a + c) // 2, (b + d) // 2)' "$2")
+    device shell input tap $point
+    sleep 1.5
+    ;;
+type)
+    only_emulator; device shell input text "$(printf '%q' "${2// /%s}")"
+    ;;
+key)
+    only_emulator; device shell input keyevent "$2"
+    ;;
+swipe) # Scrolls the page down.
+    only_emulator; device shell input swipe 540 1700 540 700 300; sleep 1
+    ;;
+shot)
+    only_emulator; mkdir -p "$shots"
+    device exec-out screencap -p > "$shots/$2.png"; echo "$shots/$2.png"
+    ;;
+dark) only_emulator; device shell cmd uimode night "${2:-yes}" ;;
+font) only_emulator; device shell settings put system font_scale "${2:-1.0}" ;;
+sms) # sms AMOUNT "PAYEE" REFERENCE
+    only_emulator
+    device emu sms send VM-KOTAKB-S "Sent Rs.$2 from Kotak Bank AC X1234 to $3 on 01-01-27.UPI Ref $4. Not you, demo.in/x"
+    ;;
+log) only_emulator; device logcat -d -t 400 | grep -E "AndroidRuntime|FATAL|$package" | tail -40 ;;
+stop) only_emulator; device emu kill ;;
+*) echo "Usage: emulator.sh setup|start|wait|build|install|test|seed|open|tap|type|key|swipe|shot|dark|font|sms|log|stop" >&2; exit 2 ;;
+esac
