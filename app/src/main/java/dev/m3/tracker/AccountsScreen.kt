@@ -106,7 +106,7 @@ private fun AccountRow(
                     -1 -> "you owe ${formatInr(balance.negate())}"
                     else -> "settled"
                 }
-                AccountType.SAVINGS -> null
+                AccountType.SAVINGS -> account.goalPaise?.let { goalText(it, account.goalDate, balance, today) }
                 else -> when {
                     result == null -> account.type.label
                     result.matches -> "${account.type.label}, ${checkedAgo(result.check.time, today)}, matches"
@@ -119,6 +119,8 @@ private fun AccountRow(
             if (detail != null) Text(detail, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = if (account.type == AccountType.DEBT) MaterialTheme.typography.bodyLarge
                     else MaterialTheme.typography.bodySmall)
+            val goal = account.goalPaise?.takeIf { account.type == AccountType.SAVINGS }
+            if (goal != null) GoalBar(goalProgress(goal, account.goalDate, balance, today).share)
         }
         if (account.type in checkable && account.openingPaise == null) {
             if (account.archived) {

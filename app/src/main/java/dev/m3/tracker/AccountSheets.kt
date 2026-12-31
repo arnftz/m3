@@ -72,7 +72,7 @@ internal fun AccountPicker(
 internal fun AccountEditorSheet(
     account: Account?,
     onDismiss: () -> Unit,
-    onSave: (String, AccountType, Long?, LocalDate?) -> Unit,
+    onSave: (String, AccountType, Long?, LocalDate?, Long?, LocalDate?) -> Unit,
     onArchive: ((Boolean) -> Unit)?,
     onShowPayments: (() -> Unit)?,
     onCheck: (() -> Unit)? = null,
@@ -87,6 +87,11 @@ internal fun AccountEditorSheet(
         if (it.scale() in 0..2) runCatching { it.movePointRight(2).longValueExact() }.getOrNull() else null
     }
     val openingDate = runCatching { LocalDate.parse(date) }.getOrNull()
+    var goal by rememberSaveable(account?.id) {
+        mutableStateOf(account?.goalPaise?.let { BigDecimal.valueOf(it, 2).toPlainString() }.orEmpty())
+    }
+    var goalDate by rememberSaveable(account?.id) { mutableStateOf(account?.goalDate?.toString().orEmpty()) }
+    val goalPaise = if (type == AccountType.SAVINGS) parsePaise(goal) else null
     LedgerSheet(if (account == null) "New account" else "Edit account", onDismiss) {
         if (onShowPayments != null) TextButton(onClick = onShowPayments) { Text("See payments") }
         if (onCheck != null) OutlinedButton(
@@ -107,9 +112,14 @@ internal fun AccountEditorSheet(
             Text("Enter the balance at the start of this date. Tracked balances include activity from this date onwards.",
                 style = MaterialTheme.typography.bodySmall)
         }
+        if (type == AccountType.SAVINGS) GoalFields(goal, { goal = it }, goalDate) { goalDate = it }
         AccentButton(
-            "Save account", { onSave(name, type, paise, openingDate.takeIf { opening.isNotBlank() }) },
-            Modifier.fillMaxWidth(), name.isNotBlank() && (opening.isBlank() || (paise != null && openingDate != null)),
+            "Save account", {
+                onSave(name, type, paise, openingDate.takeIf { opening.isNotBlank() },
+                    goalPaise, goalPaise?.let { runCatching { LocalDate.parse(goalDate) }.getOrNull() })
+            },
+            Modifier.fillMaxWidth(), name.isNotBlank() && (opening.isBlank() || (paise != null && openingDate != null)) &&
+                (type != AccountType.SAVINGS || goal.isBlank() || goalPaise != null),
         )
         if (account != null && onArchive != null) {
             TextButton(onClick = { onArchive(!account.archived) }) {
