@@ -263,7 +263,16 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 onViewReceipt = { previewId = it.id; sheet = "preview" },
                 onRemoveReceipt = { removingReceiptId = it.id; sheet = null },
                 onDelete = { deletingId = entry.id; sheet = null },
+                refund = {
+                    RefundSection(entry, transactions, onFind = { sheet = "refund" },
+                        onLink = { purchase -> change { ledger.linkRefund(entry.id, purchase) } }, onOpen = open)
+                },
             )
+        }
+        "refund" -> selected?.let { entry ->
+            RefundSheet(entry, snapshot, { sheet = "details" }) { purchase ->
+                change(after = { sheet = "details" }) { ledger.linkRefund(entry.id, purchase) }
+            }
         }
         "edit" -> selected?.let { entry ->
             EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }) { details, _ ->

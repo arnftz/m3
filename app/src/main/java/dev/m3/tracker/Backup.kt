@@ -247,7 +247,8 @@ internal object Backup {
             return "\"" + (if (formula) "'$value" else value).replace("\"", "\"\"") + "\""
         }
         val header = listOf("date", "time", "type", "amount", "payee", "note", "description", "category",
-            "subcategory", "account", "to account", "tags", "reference")
+            "subcategory", "account", "to account", "tags", "reference", "refund for")
+        val entries = snapshot.transactions.associateBy { it.id }
         val rows = snapshot.transactions.sortedBy { it.details.time }.map { entry ->
             val details = entry.details
             val paid = Instant.ofEpochMilli(details.time).atZone(ZoneId.systemDefault())
@@ -257,6 +258,7 @@ internal object Backup {
                 details.category.name, details.category.subcategory, accounts[details.accountId].orEmpty(),
                 accounts[details.destinationId].orEmpty(), details.tags.joinToString(", "),
                 entry.alerts.mapNotNull { it.reference }.distinct().joinToString(" "),
+                entries[entry.refundOf]?.details?.let { "${it.party.ifBlank { it.title }}, ${localDate(it.time)}" }.orEmpty(),
             )
         }
         return "\uFEFF" + (listOf(header) + rows).joinToString("") { row -> row.joinToString(",", postfix = "\r\n", transform = ::cell) }
