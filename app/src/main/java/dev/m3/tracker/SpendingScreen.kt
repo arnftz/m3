@@ -143,13 +143,14 @@ internal fun SpendingScreen(
             if (selected != null) {
                 item(key = "selected") {
                     Column(Modifier.padding(top = 16.dp)) {
-                        val paise = if (selected == MORE) folded.sumOf { it.paise } else entries.sumOf { it.details.paise }
+                        val paise = if (selected == MORE) folded.sumOf { it.paise } else entries.sumOf { it.spent }
                         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(label(selected), Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
                             Text(inr(paise), style = MaterialTheme.typography.titleLarge)
                         }
                         val parts = entries.groupBy { categoryLabel(it.details.category.subcategory) }
-                            .mapValues { (_, list) -> list.sumOf { it.details.paise } }.entries.sortedByDescending { it.value }
+                            .mapValues { (_, list) -> list.sumOf { it.spent } }.filterValues { it > 0 }
+                            .entries.sortedByDescending { it.value }
                         if (selected != MORE && parts.any { it.key.isNotBlank() }) for ((name, amount) in parts) {
                             Row(Modifier.padding(top = 4.dp), Arrangement.spacedBy(12.dp)) {
                                 val color = MaterialTheme.colorScheme.onSurfaceVariant

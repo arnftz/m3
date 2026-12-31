@@ -35,19 +35,18 @@ internal data class MonthSummary(
 internal fun summarize(transactions: List<Transaction>, month: YearMonth): MonthSummary {
     val days = LongArray(month.lengthOfMonth())
     var received = 0L
-    val spending = mutableListOf<EntryDetails>()
+    val spending = mutableListOf<Transaction>()
     for (entry in transactions) {
         val details = entry.details
         val date = localDate(details.time)
         if (YearMonth.from(date) != month) continue
-        when (details.direction) {
-            Direction.EXPENSE -> { days[date.dayOfMonth - 1] += details.paise; spending += details }
-            Direction.INCOME -> received += details.paise
-            Direction.TRANSFER -> Unit
-        }
+        days[date.dayOfMonth - 1] += entry.spent
+        received += entry.received
+        // A purchase that was refunded in full is no longer spending.
+        if (entry.spent > 0) spending += entry
     }
-    val categories = spending.groupBy { it.category.name }
-        .map { (name, entries) -> CategorySpending(name, entries.sumOf { it.paise }, entries.size) }
+    val categories = spending.groupBy { it.details.category.name }
+        .map { (name, entries) -> CategorySpending(name, entries.sumOf { it.spent }, entries.size) }
         .sortedWith(compareByDescending<CategorySpending> { it.paise }.thenBy { it.name })
     val first = transactions.minOfOrNull { it.details.time }?.let(::localDate)
     val firstDay = if (first != null && YearMonth.from(first) == month) first.dayOfMonth else 1

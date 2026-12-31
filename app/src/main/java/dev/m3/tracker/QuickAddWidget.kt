@@ -51,9 +51,7 @@ class QuickAddWidget : AppWidgetProvider() {
             val ledger = Ledger.of(context)
             ledger.ensureLoaded()
             val today = LocalDate.now()
-            val spent = ledger.snapshot.value.transactions
-                .filter { it.details.direction == Direction.EXPENSE && localDate(it.details.time) == today }
-                .sumOf { it.details.paise }
+            val spent = expenseTotal(ledger.snapshot.value.transactions.filter { localDate(it.details.time) == today })
             val views = views(context, spent)
             for (id in ids) manager.updateAppWidget(id, views)
         }

@@ -128,7 +128,8 @@ internal object Backup {
                 val needed = listOf("entries", "categories") +
                     (if (version >= 2) listOf("accounts", "sms_sources", "kotak_accounts", "receipts") else emptyList()) +
                     (if (version >= 3) listOf("category_options") else emptyList()) +
-                    (if (version >= 4) listOf("payee_accounts") else emptyList())
+                    (if (version >= 4) listOf("payee_accounts") else emptyList()) +
+                    (if (version >= 6) listOf("balance_checks", "budgets", "recurring") else emptyList())
                 require(tables.containsAll(needed)) { "This isn’t an M³ backup." }
             }
             // Upgrading and loading the copy proves the app can read it before anything is replaced.

@@ -56,6 +56,7 @@ internal class Ledger private constructor(
         upgradeToNotes(db)
         upgradeToPayees(db)
         upgradeToSources(db)
+        upgradeToPlans(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -63,6 +64,28 @@ internal class Ledger private constructor(
         if (oldVersion < 3) upgradeToNotes(db)
         if (oldVersion < 4) upgradeToPayees(db)
         if (oldVersion < 5) upgradeToSources(db)
+        if (oldVersion < 6) upgradeToPlans(db)
+    }
+
+    /** Everything splits, refunds, goals, balance checks, budgets and repeats need, so one upgrade covers them all. */
+    private fun upgradeToPlans(db: SQLiteDatabase) {
+        db.execSQL("ALTER TABLE entries ADD COLUMN split_of INTEGER REFERENCES entries(id) ON DELETE CASCADE")
+        db.execSQL("ALTER TABLE entries ADD COLUMN refund_of INTEGER REFERENCES entries(id) ON DELETE SET NULL")
+        db.execSQL("CREATE INDEX entry_split_of ON entries(split_of)")
+        db.execSQL("CREATE INDEX entry_refund_of ON entries(refund_of)")
+        db.execSQL("ALTER TABLE accounts ADD COLUMN goal_paise INTEGER")
+        db.execSQL("ALTER TABLE accounts ADD COLUMN goal_date TEXT")
+        db.execSQL(
+            """CREATE TABLE balance_checks (id INTEGER PRIMARY KEY,
+                account_id INTEGER NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+                time INTEGER NOT NULL, paise INTEGER NOT NULL)""",
+        )
+        db.execSQL("CREATE TABLE budgets (category TEXT PRIMARY KEY, paise INTEGER NOT NULL)")  // '' is all spending
+        db.execSQL(
+            """CREATE TABLE recurring (id INTEGER PRIMARY KEY, party TEXT NOT NULL, title TEXT NOT NULL,
+                paise INTEGER NOT NULL, every TEXT NOT NULL, anchor TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1,
+                UNIQUE (party, every))""",
+        )
     }
 
     /** `payment` is the first alert's key on every later alert about the same payment. */
@@ -148,10 +171,11 @@ internal class Ledger private constructor(
     fun refresh() {
         val db = readableDatabase
         val accounts = db.queryRows(
-            "SELECT id, name, type, opening_paise, opening_date, archived FROM accounts ORDER BY archived, name, id",
+            """SELECT id, name, type, opening_paise, opening_date, archived, goal_paise, goal_date FROM accounts
+                ORDER BY archived, name, id""",
         ) {
             Account(getLong(0), getString(1), AccountType.valueOf(getString(2)), nullableLong(3),
-                getString(4)?.let(LocalDate::parse), getInt(5) != 0)
+                getString(4)?.let(LocalDate::parse), getInt(5) != 0, nullableLong(6), getString(7)?.let(LocalDate::parse))
         }
         val alerts = db.queryRows(
             """SELECT entry_id, sms_key, reference, suffix, direction, received_at, paise FROM sms_sources
@@ -166,7 +190,7 @@ internal class Ledger private constructor(
         }.groupBy({ it.first }, { it.second })
         val entries = db.queryRows(
             """SELECT id, paise, direction, party, category, time, account_id, destination_id,
-                subcategory, notes, tags, note FROM entries ORDER BY time DESC, id DESC""",
+                subcategory, notes, tags, note, split_of, refund_of FROM entries ORDER BY time DESC, id DESC""",
         ) {
             val id = getLong(0)
             val tags = JSONArray(getString(10))
@@ -174,13 +198,22 @@ internal class Ledger private constructor(
                 getLong(1), Direction.valueOf(getString(2)), getString(3), Category(getString(4), getString(8)),
                 getLong(5), nullableLong(6), nullableLong(7), getString(9), List(tags.length(), tags::getString), getString(11),
             )
-            Transaction(id, details, alerts[id].orEmpty(), receipts[id].orEmpty())
+            Transaction(id, details, alerts[id].orEmpty(), receipts[id].orEmpty(), nullableLong(12), nullableLong(13))
         }
         val options = db.queryRows("SELECT direction, name, subcategory FROM category_options ORDER BY id") {
             Direction.valueOf(getString(0)) to Category(getString(1), getString(2))
         }.groupBy({ it.first }, { it.second })
         val payees = db.queryRows("SELECT party, account_id FROM payee_accounts") { getString(0) to getLong(1) }.toMap()
-        mutableSnapshot.value = LedgerSnapshot(entries, accounts, options, payees)
+        val checks = db.queryRows("SELECT id, account_id, time, paise FROM balance_checks ORDER BY time, id") {
+            BalanceCheck(getLong(0), getLong(1), getLong(2), getLong(3))
+        }
+        val budgets = db.queryRows("SELECT category, paise FROM budgets") { getString(0) to getLong(1) }.toMap()
+        val recurring = db.queryRows("SELECT id, party, title, paise, every, anchor, active FROM recurring ORDER BY id") {
+            RecurringRule(getLong(0), getString(1), getString(2), getLong(3), Every.valueOf(getString(4)),
+                LocalDate.parse(getString(5)), getInt(6) != 0)
+        }
+        mutableSnapshot.value =
+            LedgerSnapshot(applyRefunds(entries), accounts, options, payees, checks, budgets, recurring)
         loaded = true
     }
 
@@ -472,7 +505,8 @@ internal class Ledger private constructor(
         for (account in touched.distinct().filter { it in createdAccounts }) {
             val gone = db.delete(
                 "accounts",
-                """id = ? AND opening_paise IS NULL
+                """id = ? AND opening_paise IS NULL AND goal_paise IS NULL
+                    AND id NOT IN (SELECT account_id FROM balance_checks)
                     AND id NOT IN (SELECT account_id FROM entries WHERE account_id IS NOT NULL)
                     AND id NOT IN (SELECT destination_id FROM entries WHERE destination_id IS NOT NULL)
                     AND id NOT IN (SELECT account_id FROM kotak_accounts)
@@ -807,7 +841,7 @@ internal class Ledger private constructor(
     )
 
     companion object {
-        const val SCHEMA = 5
+        const val SCHEMA = 6
         private const val REPEAT_MILLIS = 2 * 60 * 1000L
         private const val MATCH_MILLIS = 15 * 60 * 1000L
         private const val OTHER_NAME_MILLIS = 3 * 60 * 1000L

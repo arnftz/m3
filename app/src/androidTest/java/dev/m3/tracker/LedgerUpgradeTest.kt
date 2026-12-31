@@ -43,6 +43,7 @@ class LedgerUpgradeTest : Instrumentation() {
             exerciseQuickAdd(targetContext, name)
             exercisePayLinks()
             exerciseScanner()
+            exerciseFoundation(targetContext, name)
             exerciseBackup(targetContext, name)
             exerciseBackupFiles()
         }
@@ -50,7 +51,7 @@ class LedgerUpgradeTest : Instrumentation() {
         val report = result.fold(
             {
                 "Ledger migration, capture, account rules, transfers, cash flow, receipts, messages, popup, import, " +
-                    "friends and savings, undo, app notifications, quick add, pay links, scanner and backup passed.\n"
+                    "friends and savings, undo, app notifications, quick add, pay links, scanner, refunds, schema 6 and backup passed.\n"
             },
             { it.stackTraceToString() },
         )
@@ -336,33 +337,6 @@ class LedgerUpgradeTest : Instrumentation() {
                 check(captured.alerts.single().paise == 700L)
             }
         }
-    }
-
-    private fun createVersion2(db: SQLiteDatabase) {
-        listOf(
-            """CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, type TEXT NOT NULL,
-                opening_paise INTEGER, opening_date TEXT, archived INTEGER NOT NULL DEFAULT 0)""",
-            """CREATE TABLE entries (id INTEGER PRIMARY KEY, paise INTEGER NOT NULL, direction TEXT NOT NULL,
-                party TEXT NOT NULL, category TEXT NOT NULL, time INTEGER NOT NULL, sms_key TEXT UNIQUE,
-                account_id INTEGER REFERENCES accounts(id), destination_id INTEGER REFERENCES accounts(id),
-                subcategory TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]')""",
-            """CREATE TABLE categories (party TEXT NOT NULL, direction TEXT NOT NULL, category TEXT NOT NULL,
-                subcategory TEXT NOT NULL DEFAULT '', PRIMARY KEY (party, direction))""",
-            """CREATE TABLE sms_sources (sms_key TEXT PRIMARY KEY,
-                entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
-                reference TEXT, suffix TEXT, direction TEXT NOT NULL, received_at INTEGER NOT NULL)""",
-            """CREATE TABLE kotak_accounts (suffix TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id))""",
-            """CREATE TABLE receipts (id TEXT PRIMARY KEY,
-                entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, name TEXT NOT NULL)""",
-            "INSERT INTO accounts VALUES (1, 'Bank', 'BANK', 9000, '2023-01-01', 0)",
-            """INSERT INTO entries VALUES (5, 2500, 'EXPENSE', 'Old Shop', 'Food', 1700000000000, NULL, 1, NULL,
-                'Mess', 'kept', '["tag"]')""",
-            "INSERT INTO categories VALUES ('old shop', 'EXPENSE', 'Food', 'Mess')",
-            """INSERT INTO sms_sources VALUES ('kotak:EXPENSE:423456789001', 5, '423456789001', '1234', 'EXPENSE',
-                1700000000000)""",
-            "INSERT INTO kotak_accounts VALUES ('1234', 1)",
-            "INSERT INTO receipts VALUES ('old-receipt', 5, 'bill.png')",
-        ).forEach(db::execSQL)
     }
 
     private fun exerciseTransfers(context: Context, name: String) {
@@ -831,38 +805,6 @@ class LedgerUpgradeTest : Instrumentation() {
         check(Backup.isDue(0, 100 * day) && Backup.isDue(93 * day, 100 * day) && !Backup.isDue(94 * day, 100 * day))
     }
 
-    private fun unzip(bytes: ByteArray): Map<String, ByteArray> = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
-        generateSequence { zip.nextEntry }.associate { it.name to zip.readBytes() }
-    }
-
-    private fun zipOf(files: Map<String, ByteArray>): ByteArray = ByteArrayOutputStream().also { output ->
-        ZipOutputStream(output).use { zip ->
-            for ((name, bytes) in files) {
-                zip.putNextEntry(ZipEntry(name))
-                zip.write(bytes)
-                zip.closeEntry()
-            }
-        }
-    }.toByteArray()
-
-    private fun changed(context: Context, database: ByteArray, change: (SQLiteDatabase) -> Unit): ByteArray {
-        val file = File.createTempFile("backup-", ".db", context.cacheDir)
-        try {
-            file.writeBytes(database)
-            SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use(change)
-            return file.readBytes()
-        } finally {
-            file.delete()
-        }
-    }
-
-    /** Test databases only, with the receipt folder that belongs to each. */
-    private fun delete(context: Context, name: String) {
-        context.deleteDatabase(name)
-        val path = context.getDatabasePath(name).path
-        for (suffix in listOf("-receipts", "-receipts.old", ".old", ".restoring")) File(path + suffix).deleteRecursively()
-    }
-
     private fun parseAlert(body: String): KotakPayment = checkNotNull(KotakParser.parse("VM-KOTAKB", body))
 
     private fun KotakPayment.key(): String = "kotak:${direction.name}:${checkNotNull(reference)}"
@@ -880,4 +822,63 @@ class LedgerUpgradeTest : Instrumentation() {
         check(summary.received == BigDecimal(income).movePointRight(2).longValueExact())
         check(summary.spent == BigDecimal(expenses).movePointRight(2).longValueExact())
     }
+}
+
+internal fun createVersion2(db: SQLiteDatabase) {
+    listOf(
+        """CREATE TABLE accounts (id INTEGER PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, type TEXT NOT NULL,
+            opening_paise INTEGER, opening_date TEXT, archived INTEGER NOT NULL DEFAULT 0)""",
+        """CREATE TABLE entries (id INTEGER PRIMARY KEY, paise INTEGER NOT NULL, direction TEXT NOT NULL,
+            party TEXT NOT NULL, category TEXT NOT NULL, time INTEGER NOT NULL, sms_key TEXT UNIQUE,
+            account_id INTEGER REFERENCES accounts(id), destination_id INTEGER REFERENCES accounts(id),
+            subcategory TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]')""",
+        """CREATE TABLE categories (party TEXT NOT NULL, direction TEXT NOT NULL, category TEXT NOT NULL,
+            subcategory TEXT NOT NULL DEFAULT '', PRIMARY KEY (party, direction))""",
+        """CREATE TABLE sms_sources (sms_key TEXT PRIMARY KEY,
+            entry_id INTEGER REFERENCES entries(id) ON DELETE SET NULL,
+            reference TEXT, suffix TEXT, direction TEXT NOT NULL, received_at INTEGER NOT NULL)""",
+        """CREATE TABLE kotak_accounts (suffix TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES accounts(id))""",
+        """CREATE TABLE receipts (id TEXT PRIMARY KEY,
+            entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE, name TEXT NOT NULL)""",
+        "INSERT INTO accounts VALUES (1, 'Bank', 'BANK', 9000, '2023-01-01', 0)",
+        """INSERT INTO entries VALUES (5, 2500, 'EXPENSE', 'Old Shop', 'Food', 1700000000000, NULL, 1, NULL,
+            'Mess', 'kept', '["tag"]')""",
+        "INSERT INTO categories VALUES ('old shop', 'EXPENSE', 'Food', 'Mess')",
+        """INSERT INTO sms_sources VALUES ('kotak:EXPENSE:423456789001', 5, '423456789001', '1234', 'EXPENSE',
+            1700000000000)""",
+        "INSERT INTO kotak_accounts VALUES ('1234', 1)",
+        "INSERT INTO receipts VALUES ('old-receipt', 5, 'bill.png')",
+    ).forEach(db::execSQL)
+}
+
+internal fun unzip(bytes: ByteArray): Map<String, ByteArray> = ZipInputStream(ByteArrayInputStream(bytes)).use { zip ->
+    generateSequence { zip.nextEntry }.associate { it.name to zip.readBytes() }
+}
+
+internal fun zipOf(files: Map<String, ByteArray>): ByteArray = ByteArrayOutputStream().also { output ->
+    ZipOutputStream(output).use { zip ->
+        for ((name, bytes) in files) {
+            zip.putNextEntry(ZipEntry(name))
+            zip.write(bytes)
+            zip.closeEntry()
+        }
+    }
+}.toByteArray()
+
+internal fun changed(context: Context, database: ByteArray, change: (SQLiteDatabase) -> Unit): ByteArray {
+    val file = File.createTempFile("backup-", ".db", context.cacheDir)
+    try {
+        file.writeBytes(database)
+        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE).use(change)
+        return file.readBytes()
+    } finally {
+        file.delete()
+    }
+}
+
+/** Test databases only, with the receipt folder that belongs to each. */
+internal fun delete(context: Context, name: String) {
+    context.deleteDatabase(name)
+    val path = context.getDatabasePath(name).path
+    for (suffix in listOf("-receipts", "-receipts.old", ".old", ".restoring")) File(path + suffix).deleteRecursively()
 }

@@ -58,8 +58,7 @@ internal fun amountText(entry: EntryDetails): String =
 internal fun categoryText(category: Category): String =
     listOf(category.name, category.subcategory).map(::categoryLabel).filter(String::isNotBlank).joinToString(", ")
 
-internal fun expenseTotal(entries: List<Transaction>): Long =
-    entries.sumOf { if (it.details.direction == Direction.EXPENSE) it.details.paise else 0 }
+internal fun expenseTotal(entries: List<Transaction>): Long = entries.sumOf { it.spent }
 
 internal fun dayLabel(date: LocalDate, today: LocalDate): String = when (date) {
     today -> "Today"
