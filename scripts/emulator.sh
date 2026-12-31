@@ -113,16 +113,23 @@ open)
     ;;
 tap) # tap "Text on screen": taps the first element whose text or description matches.
     only_emulator
-    device shell uiautomator dump /sdcard/window.xml >/dev/null
-    point=$(device exec-out cat /sdcard/window.xml | python3 -c '
+    point=
+    for _ in 1 2 3 4 5; do # A moving screen can't be read, so try again.
+        device shell "rm -f /sdcard/window.xml; uiautomator dump /sdcard/window.xml" >/dev/null 2>&1 || true
+        point=$(device exec-out cat /sdcard/window.xml | python3 -c '
 import re, sys, xml.etree.ElementTree as tree
 want = sys.argv[1]
-nodes = list(tree.fromstring(sys.stdin.read()).iter("node"))
+try: nodes = list(tree.fromstring(sys.stdin.read()).iter("node"))
+except tree.ParseError: sys.exit()
 def words(n): return [n.get("text", ""), n.get("content-desc", "")]
 found = [n for n in nodes if want in words(n)] or [n for n in nodes if any(want in w for w in words(n))]
-if not found: sys.exit("Not on screen: " + want)
-a, b, c, d = map(int, re.findall(r"\d+", found[0].get("bounds")))
-print((a + c) // 2, (b + d) // 2)' "$2")
+if found:
+    a, b, c, d = map(int, re.findall(r"\d+", found[0].get("bounds")))
+    print((a + c) // 2, (b + d) // 2)' "$2")
+        [[ -n "$point" ]] && break
+        sleep 1
+    done
+    [[ -n "$point" ]] || { echo "Not on screen: $2" >&2; exit 1; }
     device shell input tap $point
     sleep 1.5
     ;;
