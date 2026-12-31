@@ -152,6 +152,8 @@ internal fun ComingUp(
     onOpen: () -> Unit,
     onRemind: (RepeatSuggestion) -> Unit,
     onDecline: (RepeatSuggestion) -> Unit,
+    /** Off while something more important already asks for attention. */
+    suggest: Boolean = true,
 ) {
     val due = remember(snapshot, today) { comingUp(snapshot.recurring, snapshot.transactions, today).take(3) }
     val suggestion = remember(snapshot, today) {
@@ -161,7 +163,7 @@ internal fun ComingUp(
         Text("Coming up", style = MaterialTheme.typography.titleSmall)
         for (item in due) RuleRow(item.rule, dueLabel(item.date, today), onOpen)
     }
-    if (suggestion != null) Column(Modifier.padding(top = 16.dp)) {
+    if (suggest && suggestion != null) Column(Modifier.padding(top = 16.dp)) {
         ActionStrip("${suggestion.title} looks ${suggestion.every.word}", "Remind me", { onRemind(suggestion) },
             detail = inr(suggestion.paise))
         TextButton(onClick = { onDecline(suggestion) }, Modifier.align(Alignment.End)) { Text("No") }

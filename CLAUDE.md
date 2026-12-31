@@ -6,9 +6,9 @@ M³ is a personal Android money tracker for India. The everyday workflow should 
 
 When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
 
-## Status (31 December 2026, version 0.7.0)
+## Status (1 January 2027, version 0.8.0)
 
-0.4.0 was installed on the owner's phone on 31 December 2026 with its data intact. The popup still has to be confirmed with a real payment.
+0.8.0 is on the branch `overnight-0.8`, tested on the emulator only and not yet on the owner's phone. It upgrades the database to schema 6, which 0.7.0 cannot open, so the owner must tap **Back up now** before installing it. The popup still has to be confirmed with a real payment.
 
 **Popup.** Every new payment opens a card, including repeat payees. `PaymentOverlay` shows it as a floating window (`TYPE_APPLICATION_OVERLAY`), because OxygenOS blocks activities started from the background even with "display over other apps". Dialogs and dropdowns cannot open from that window. Apps such as Google Pay can hide floating windows, so the card may only appear after leaving them. `PaymentPrompt` also posts a notification, removed once the card has focus. `PaymentPopupActivity` shows the same card from the notification or a Sort button. `PaymentCard.kt` is the card: one tap saves, then Undo, and it closes itself after five seconds.
 
@@ -20,7 +20,19 @@ When the owner says “tag a payment,” the immediate request is to choose its 
 
 The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
 
-Next: budgets (after January gives a baseline), splitting a payment (`sms_sources.paise` keeps the original amount for this), checking the balance against the bank, then savings goals, refunds and recurring payments.
+## Checks, plans and splits (0.8.0)
+
+Every total uses `Transaction.spent` and `received`, which take refunds into account. Account balances always use the real amounts.
+
+- **Balance check** (`BalanceCheck.kt`): the owner types what the bank shows. The difference is worked out again from the entries, so adding a missed payment with its earlier date clears it.
+- **Split** (`Splits.kt`): the original entry keeps its alerts and becomes the first part; the others point to it with `split_of`. A friend's part is a transfer. Amounts and accounts change only through **Edit split**, and deleting a part deletes the whole payment. A payment with a refund can't be split again or rejoined.
+- **Refunds** (`Refunds.kt`): `refund_of` links income to a purchase and lowers the month of the *purchase*, as the owner chose. Anything above the purchase stays income. Undoing a transfer does not bring back a refund link it cleared.
+- **Recurring** (`Recurring.kt`, `RecurringReminder.kt`): due dates count from the anchor date. M³ never records a due payment itself. It reminds the day before at about 9 am. Suggestions show on Home only when nothing else there asks for attention.
+- **Budgets** (`Budgets.kt`, `BudgetAlerts.kt`): a limit per top-level category and for all spending (`''`). The owner chose one notification at 80% and one when over, each at most once a month, even if spending drops and rises again.
+- **Goals** (`Goals.kt`): a target and date on a savings account. `saveAccount` clears them unless they are passed.
+- **Trends** (`Trends.kt`): the second view on Spending. The first, partly tracked month is left out of averages.
+
+`scripts/emulator.sh` runs everything on an emulator at port 5580 and refuses real devices: `setup`, `start`, `build`, `install`, `test`, `seed` (invented payments), `tap`, `shot`, `sms` and more.
 
 ## Payments from app notifications (0.5.0, wording still to be confirmed)
 
@@ -60,7 +72,7 @@ Start with an Android notification channel and direct actions. A high-importance
 
 ## Current implementation
 
-Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.7.0` (code 8), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.8.0` (code 9), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
 
 | File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
 | --- | --- |
@@ -77,12 +89,12 @@ Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLi
 
 ### Data and behavior to preserve
 
-- `ledger.db` schema version 5 migrates versions 1 to 4 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, `receipts`, and `payee_accounts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
+- `ledger.db` schema version 6 migrates versions 1 to 5 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, `receipts`, `payee_accounts`, `balance_checks`, `budgets`, and `recurring`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
 - `categories` remembers the last explicit category and subcategory for a normalized payee and direction. Editing an older entry’s notes or other unrelated details preserves the newer learned rule. An unknown category or unknown SMS account can independently put a record into review.
 - Account mappings use the masked bank suffix. Confirming a mapping can resolve other matching pending records. SMS alerts with no suffix are routed only if the owner has explicitly selected a default. Accounts can have dated opening balances.
 - `sms_sources` keeps parsed source metadata and a unique deduplication key. A reference-based key incorporates direction so opposite legs can share a reference. Without a reference the receiver uses the SMS timestamp and a hash. Deleted or merged records retain the source key needed to avoid replay. Raw SMS bodies, receipts, and actual transaction data belong on-device.
 - A captured debit or credit can be converted into a transfer. The owner chose to link an optional matching opposite-direction alert manually, during conversion or later. Both source references are preserved. Transfers affect both account balances once and are excluded from income and expense totals.
-- Accounts, editable details, notes, free-form tags, receipt images, manual transfers, and basic monthly cash flow already exist. Budgets and longer period reports are later work.
+- Accounts, editable details, notes, free-form tags, receipt images, manual transfers, and basic monthly cash flow already exist. 
 
 ## Build and test
 

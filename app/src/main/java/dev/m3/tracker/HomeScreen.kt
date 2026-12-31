@@ -100,7 +100,8 @@ internal fun HomeScreen(
                 }
                 if (setup != null) ActionStrip(setup.title, setup.action, setup.run, Modifier.padding(top = 16.dp), setup.detail)
                 if (review != null) ActionStrip(review, "Sort", onSort, Modifier.padding(top = 16.dp))
-                ComingUp(snapshot, today, onRecurring, onRemind, onDeclineRepeat)
+                ComingUp(snapshot, today, onRecurring, onRemind, onDeclineRepeat,
+                    suggest = setup == null && review == null)
             }
         }
         if (entries.isEmpty()) item(key = "empty") {

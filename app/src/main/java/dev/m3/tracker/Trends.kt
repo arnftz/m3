@@ -138,7 +138,7 @@ internal fun changes(transactions: List<Transaction>, today: LocalDate): List<Ca
 private fun trendLabel(name: String): String = if (name.isBlank()) "No category yet" else categoryLabel(name)
 
 /** To the nearest ₹100, or ₹10 for small amounts: an average is only a guide. */
-private fun rough(paise: Long): Long {
+internal fun rough(paise: Long): Long {
     val step = if (paise >= 1_000_00) 100_00L else 10_00L
     return (paise + step / 2) / step * step
 }

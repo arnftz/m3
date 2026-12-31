@@ -133,7 +133,7 @@ internal fun BudgetsSheet(snapshot: LedgerSnapshot, today: LocalDate, onDismiss:
                     { value -> texts = HashMap(texts).apply { put(name, value) } }, keyboard = KeyboardType.Decimal)
                 if (text.isNotBlank() && parsePaise(text) == null) Text("Enter an amount above zero, like 4000.",
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                val about = usual[name]?.let { (it + 50) / 100 * 100 } ?: 0
+                val about = usual[name]?.let(::rough) ?: 0
                 if (about > 0) Text("Usually about ${inr(about)}", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.bodySmall)
             }
