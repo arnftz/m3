@@ -293,6 +293,10 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 onDelete = { deletingId = entry.id; sheet = null },
                 repeats = repeatsLabel(entry, snapshot.recurring),
                 onRepeats = { sheet = "repeats" },
+                refund = {
+                    RefundSection(entry, transactions, onFind = { sheet = "refund" },
+                        onLink = { purchase -> change { ledger.linkRefund(entry.id, purchase) } }, onOpen = open)
+                },
             )
         }
         "repeats" -> selected?.let { entry ->
@@ -305,6 +309,11 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         "recurring" -> RecurringSheet(snapshot, today, { sheet = null },
             onSave = { id, party, title, paise, every, anchor -> saveRule(id, party, title, paise, every, anchor) },
             onStop = { stopRule(it) })
+        "refund" -> selected?.let { entry ->
+            RefundSheet(entry, snapshot, { sheet = "details" }) { purchase ->
+                change(after = { sheet = "details" }) { ledger.linkRefund(entry.id, purchase) }
+            }
+        }
         "edit" -> selected?.let { entry ->
             EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }) { details, _ ->
                 change(after = { sheet = "details" }) { ledger.save(entry.id, details) }

@@ -226,6 +226,7 @@ internal class Ledger private constructor(
         val previous = current?.details
         require(previous?.direction != Direction.TRANSFER || details.direction == Direction.TRANSFER)
         require(current == null || current.alerts.isEmpty() || details.direction == current.details.direction)
+        if (id != null && previous?.direction != details.direction) dropRefundLinks(db, id)
         val savedId = if (id == null) db.insertOrThrow("entries", null, details.values()) else {
             check(db.update("entries", details.values(), "id = ?", arrayOf(id.toString())) == 1)
             id
@@ -442,6 +443,7 @@ internal class Ledger private constructor(
             destinationId = if (received) bankAccountId else other,
         )
         db.update("entries", transfer.values(), "id = ?", arrayOf(id.toString()))
+        dropRefundLinks(db, id)
         val party = counterpartyKey(entry.details.party)
         if (party.isNotEmpty()) {
             db.insertWithOnConflict("payee_accounts", null,
@@ -686,6 +688,19 @@ internal class Ledger private constructor(
         offer(db, entry.direction, category)
     }
 
+    /** Says which purchase this money came back for, or with null that it is no refund. Teaches nothing. */
+    @Synchronized
+    fun linkRefund(incomeId: Long, expenseId: Long?) = write { db ->
+        require(requireEntry(incomeId).details.direction == Direction.INCOME)
+        require(expenseId == null || requireEntry(expenseId).details.direction == Direction.EXPENSE)
+        db.update("entries", contentValuesOf("refund_of" to expenseId), "id = ?", arrayOf(incomeId.toString()))
+    }
+
+    /** An entry that changes direction is no longer a refund or a purchase, so no link may come back later. */
+    private fun dropRefundLinks(db: SQLiteDatabase, id: Long) {
+        db.execSQL("UPDATE entries SET refund_of = NULL WHERE id = ? OR refund_of = ?", arrayOf(id, id))
+    }
+
     @Synchronized
     fun assignAccount(id: Long, accountId: Long, rememberKotak: Boolean) = write { db ->
         val entry = requireEntry(id)
@@ -718,6 +733,7 @@ internal class Ledger private constructor(
         val transfer = details.copy(direction = Direction.TRANSFER, accountId = from, destinationId = to,
             notes = notes, tags = distinctTags(details.tags + matchingDetails?.tags.orEmpty()))
         db.update("entries", transfer.values(), "id = ?", arrayOf(id.toString()))
+        dropRefundLinks(db, id)
         if (matching != null) {
             val newParent = contentValuesOf("entry_id" to id)
             val oldParent = arrayOf(matching.id.toString())

@@ -219,12 +219,13 @@ internal fun DetailsSheet(
     onDelete: () -> Unit,
     repeats: String? = null,
     onRepeats: () -> Unit = {},
+    refund: @Composable () -> Unit = {},
 ) {
     val details = entry.details
     val transfer = details.direction == Direction.TRANSFER
     val account = accounts.firstOrNull { it.id == details.accountId }?.name
     val destination = accounts.firstOrNull { it.id == details.destinationId }?.name
-    val suggestions = ranking.pairs.take(10)
+    val suggestions = if (entry.refundOf == null) ranking.pairs.take(10) else emptyList()
 
     LedgerSheet(details.title, onDismiss) {
         Text(amountText(details), style = MaterialTheme.typography.displaySmall,
@@ -238,13 +239,14 @@ internal fun DetailsSheet(
             if (entry.alerts.isNotEmpty()) TextButton(onClick = onAssign) {
                 Text(if (account == null) "Assign account" else "Change account")
             }
-            Text(categoryText(details.category).ifBlank { "Choose a category" }, style = MaterialTheme.typography.titleSmall)
+            if (entry.refundOf == null) Text(categoryText(details.category).ifBlank { "Choose a category" }, style = MaterialTheme.typography.titleSmall)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 for (suggestion in suggestions) SuggestionChip(
                     onClick = { onCategory(suggestion) }, label = { Text(categoryText(suggestion)) },
                 )
             }
         }
+        refund()
         if (details.notes.isNotBlank()) Text(details.notes)
         if (details.tags.isNotEmpty()) Text(details.tags.joinToString(", "))
         if (entry.alerts.isEmpty()) Text("Added by hand", style = MaterialTheme.typography.bodySmall)

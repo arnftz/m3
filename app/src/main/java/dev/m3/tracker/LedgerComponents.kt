@@ -160,6 +160,7 @@ private fun subtitle(entry: Transaction, accounts: List<Account>): String {
         entry.needsAccount && entry.needsCategory -> "Needs a category and an account"
         entry.needsAccount -> "Needs an account"
         entry.needsCategory -> "Needs a category"
+        entry.refundOf != null -> "Refund"
         else -> categoryText(details.category)
     }
 }
@@ -179,7 +180,8 @@ internal fun PaymentRow(entry: Transaction, accounts: List<Account>, onClick: ()
         }
         Column(Modifier.weight(1f)) {
             Text(details.title, style = MaterialTheme.typography.titleSmall)
-            Text(detail ?: subtitle(entry, accounts), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            val refunded = if (entry.refunded > 0) ", ${inr(entry.refunded)} refunded" else ""
+            Text((detail ?: subtitle(entry, accounts)) + refunded, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall)
         }
         Text(
