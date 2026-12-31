@@ -1,0 +1,81 @@
+# M³ project handover
+
+## Product direction
+
+M³ is a personal Android money tracker for India. The everyday workflow should be to pay or receive money as usual, have M³ record it in the background, and add a category with minimal effort. The owner dislikes the current visual design and finds navigation less intuitive than Realbyte Money Manager. Use Realbyte as a reference for interaction clarity and record detail. Prioritize reliable collection and fast categorization before redesigning the ledger or adding reports.
+
+When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
+
+## Next milestone
+
+1. **Save the payment first.** A successfully parsed new SMS must durably create a ledger entry even if notifications are disabled, the device is locked, or the owner takes no action. Use the existing category and account mappings. Leave unmatched fields unresolved and visible in the existing review queue.
+2. **Prompt for unknown expense categories.** Post a dedicated payment-review notification after the database commit. Show enough context to recognize the purchase, with generic lock-screen text. Offer one-tap actions for a small set of suitable categories and a **More categories** action that opens a compact picker for that transaction. A direct action should save the category, teach the existing payee rule, and dismiss or update that transaction’s notification. Keep optional notes, tags, receipts, and account setup out of the quick path.
+3. **Keep repeat payments quiet.** When a learned category already applies, save the expense without a category prompt. For the first SMS from an unfamiliar account, retain the unresolved account independently of categorization. Offer account assignment through the existing review flow. Test suggesting recently used categories alongside the existing defaults before introducing any new model.
+4. **Cover the interruptions.** A dismissed or ignored prompt leaves the expense saved and reviewable. A replayed SMS produces one entry and one prompt. Two payments close together can be categorized independently. A stale action on an edited, deleted, or converted entry should safely refresh or dismiss. Capture must also work when notification permission is denied or the channel is disabled.
+
+Start with an Android notification channel and direct actions. A high-importance channel can request a heads-up banner, and Android settings or Do Not Disturb still control whether it appears. Request `POST_NOTIFICATIONS` on Android 13+ with a clear explanation of quick categorization. Consider an opt-in overlay only after testing the notification flow on the target device. Overlay access is special app access, and background activity launches are restricted. [Notification actions and channels](https://developer.android.com/develop/ui/compose/notifications/create-notification) · [Notification permission](https://developer.android.com/develop/ui/compose/notifications/notification-permission) · [Activity launch restrictions](https://developer.android.com/guide/components/activities/secure-bal) · [Overlay permission](https://developer.android.com/reference/android/Manifest.permission#SYSTEM_ALERT_WINDOW)
+
+### Where to make the change
+
+- `KotakSmsReceiver.onReceive` parses the broadcast and calls `Ledger.capture` on its worker. Give `capture` a structured result for a newly committed entry versus a duplicate. Decide whether to prompt from the saved record, using whether it still needs a category.
+- Reuse `Ledger.categorize` so notification and in-app choices both update the same learned rule. Move the category suggestion logic out of Compose if it is needed by both surfaces.
+- A notification action will run independently of the UI. Load and validate the transaction from storage even after process death. Bind each action to the specific SMS source and entry, since the schema’s integer row IDs can be reused. Recheck eligibility before writing so a replayed or stale action cannot change another entry.
+- Exercise the new path with a first-time expense, a repeat expense after tagging, a different payee, duplicate delivery, simultaneous prompts, a cold process, notification permission denied, and an app update over a version-1 database.
+
+## Current implementation
+
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.2.0` (code 2), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, notification integration, overlay, or SMS inbox backfill.
+
+| File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
+| --- | --- |
+| `KotakSmsReceiver.kt` | Receives new telephony SMS broadcasts, reassembles parts, parses them, and saves on a single worker. |
+| `KotakParser.kt` | Parses supported Kotak UPI debit/credit templates, amounts, payees, references, and masked account suffixes. |
+| `Ledger.kt` and `LedgerModels.kt` | Database migration, CRUD, learned category and account mappings, review flags, transfers, and account balances. |
+| `TransactionScreen.kt` | Ledger screen, monthly cash flow, search, review queue, account filter, and routes to edit sheets. |
+| `TransactionSheets.kt` and `AccountSheets.kt` | Entry and transfer editors, category and account assignment, account setup, and receipt UI. |
+| `ReceiptFiles.kt` | Copies selected receipt images into app-private files and handles preview and removal. |
+| `MainActivity.kt` and `LedgerTheme.kt` | Entry point and current Compose theme. |
+
+### Data and behavior to preserve
+
+- `ledger.db` schema version 2 migrates version 1 in place. Tables are `entries`, `categories`, `accounts`, `kotak_accounts`, `sms_sources`, and `receipts`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
+- `categories` remembers the last explicit category and subcategory for a normalized payee and direction. Editing an older entry’s notes or other unrelated details preserves the newer learned rule. An unknown category or unknown SMS account can independently put a record into review.
+- Account mappings use the masked bank suffix. Confirming a mapping can resolve other matching pending records. Alerts with no suffix are routed only if the owner has explicitly selected a default. Accounts can have dated opening balances.
+- `sms_sources` keeps parsed source metadata and a unique deduplication key. A reference-based key incorporates direction so opposite legs can share a reference. Without a reference the receiver uses the SMS timestamp and a hash. Deleted or merged records retain the source key needed to avoid replay. Raw SMS bodies, receipts, and actual transaction data belong on-device.
+- A captured debit or credit can be converted into a transfer. The owner chose to link an optional matching opposite-direction alert manually, during conversion or later. Both source references are preserved. Transfers affect both account balances once and are excluded from income and expense totals.
+- Accounts, editable details, notes, free-form tags, receipt images, manual transfers, and basic monthly cash flow already exist. Calendar and period reports, budget tracking, backup/restore, and spreadsheet export are later work.
+
+## Build and test
+
+The project uses Gradle 8.9, Android Gradle Plugin 8.7.3, Kotlin 2.0.21, SDK platform 35, and Java 17 bytecode. JDK 21 was used successfully. There is no Gradle wrapper in the repository. On Linux, `bash scripts/setup-android.sh` sets up the project-local SDK, Gradle, and cache.
+
+```bash
+bash scripts/setup-android.sh
+
+export ANDROID_HOME="$PWD/.android-dev/sdk"
+export GRADLE_USER_HOME="$PWD/.android-dev/gradle-cache"
+.android-dev/gradle-8.9/bin/gradle :app:assembleDebug :app:assembleDebugAndroidTest
+
+adb="$ANDROID_HOME/platform-tools/adb"
+"$adb" -d devices
+"$adb" -d install -r app/build/outputs/apk/debug/app-debug.apk
+"$adb" -d install -r -t app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+"$adb" -d shell am instrument -w dev.m3.tracker.test/dev.m3.tracker.LedgerUpgradeTest
+```
+
+Use the same application ID and signing key when upgrading an existing APK. Uninstalling the installed app deletes its local ledger. An OEM may prompt on-device to approve USB installation. A fresh Gradle dependency cache needs Google Maven. One offline instrumentation build lacked `androidx.collection:collection-jvm:1.4.0`; supplying the official artifact in a temporary local Maven repository allowed both APKs to build without changing project dependencies.
+
+### Verified and pending
+
+- The debug APK was installed over version 0.1.0 on the owner’s Android 15 phone. M³ opened as version 0.2.0, SMS permission stayed granted, and the existing empty database upgraded from schema 1 to 2 with SQLite integrity OK.
+- `LedgerUpgradeTest` passed on the phone using a separate seeded test database. It checks existing data migration, Kotak parsing, category learning, account routing, manual and linked transfers, cash flow, receipts, and duplicate replay.
+- A real GPay payment produced an SMS with sender `JD-KOTAKD-S` and was missed by the then-installed build, which only accepted the `KOTAKB` header. The current parser accepts both `KOTAKB` and `KOTAKD` with its optional operator prefix and service suffix. The actual SMS body was not supplied. The receiver only sees new SMS broadcasts, so installing a fix does not import historical alerts.
+- The Android API 35 emulator received a synthetic SMS with sender `JD-KOTAKD-S` while M³ was in the background. It automatically logged exactly one ₹42.50 Demo Cafe expense with the synthetic reference and flagged the unknown category and account. The owner’s phone ledger was untouched by this simulation.
+- Real Kotak debit and credit capture after the upgrade still needs confirmation on the owner’s phone. Use redacted, synthetic fixtures when updating parser coverage. Keep real SMS, screenshots containing personal records, database files, credentials, and signing keys out of Git.
+
+To replay a synthetic debit, use an already booted Android emulator with SMS permission granted to M³ and replace the serial below with its actual serial. Open M³ once after installation, then put it in the background before sending the alert.
+
+```bash
+"$adb" -s emulator-5554 emu sms send JD-KOTAKD-S \
+  'Rs.42.50 debited a/c XX1245 to Demo Cafe via UPI Ref 123456789001'
+```
