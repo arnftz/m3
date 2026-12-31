@@ -150,7 +150,8 @@ internal fun Account.trackedBalance(transactions: List<Transaction>): BigDecimal
 
 internal fun matchingAlerts(primary: Transaction, entries: List<Transaction>): List<Transaction> =
     entries.filter {
-        it.id != primary.id && it.alerts.isNotEmpty() && it.details.direction != Direction.TRANSFER &&
+        // A split payment is already accounted for.
+        !it.isSplit(entries) && it.id != primary.id && it.alerts.isNotEmpty() && it.details.direction != Direction.TRANSFER &&
             it.details.paise == primary.details.paise &&
             (primary.details.direction == Direction.TRANSFER || primary.details.direction != it.details.direction)
     }

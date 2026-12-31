@@ -44,6 +44,7 @@ class LedgerUpgradeTest : Instrumentation() {
             exercisePayLinks()
             exerciseScanner()
             exerciseFoundation(targetContext, name)
+            exerciseSplits(targetContext, name)
             exerciseBackup(targetContext, name)
             exerciseBackupFiles()
         }
@@ -51,7 +52,7 @@ class LedgerUpgradeTest : Instrumentation() {
         val report = result.fold(
             {
                 "Ledger migration, capture, account rules, transfers, cash flow, receipts, messages, popup, import, " +
-                    "friends and savings, undo, app notifications, quick add, pay links, scanner, refunds, schema 6 and backup passed.\n"
+                    "friends and savings, undo, app notifications, quick add, pay links, scanner, refunds, schema 6, split payments and backup passed.\n"
             },
             { it.stackTraceToString() },
         )

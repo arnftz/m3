@@ -110,6 +110,8 @@ internal fun EntryEditorSheet(
     snapshot: LedgerSnapshot,
     round: Int,
     onDismiss: () -> Unit,
+    /** A part of a split payment: its amount and accounts change only through the split. Before [onSave] for trailing lambdas. */
+    locked: Boolean = false,
     onSave: (EntryDetails, again: Boolean) -> Unit,
 ) {
     val accounts = snapshot.accounts
@@ -160,7 +162,8 @@ internal fun EntryEditorSheet(
                 }
             }
         }
-        LedgerField("Amount (₹)", amount, { amount = it }, keyboard = KeyboardType.Decimal, focus = amountFocus)
+        if (locked) Text(paise?.let(::inr).orEmpty(), style = MaterialTheme.typography.titleLarge)
+        else LedgerField("Amount (₹)", amount, { amount = it }, keyboard = KeyboardType.Decimal, focus = amountFocus)
         LedgerField(
             when (direction) {
                 Direction.EXPENSE -> "Paid to (optional)"
@@ -174,8 +177,8 @@ internal fun EntryEditorSheet(
             subcategory = it.subcategory
             categoryTouched = true
         }
-        if (!transfer && !captured) AccountPicker("Account", accounts, account, { account = it })
-        if (transfer) {
+        if (!transfer && !captured && !locked) AccountPicker("Account", accounts, account, { account = it })
+        if (transfer && !locked) {
             AccountPicker("From account", accounts, account, { account = it }, false, destination)
             AccountPicker("To account", accounts, destination, { destination = it }, false, account)
             if (accounts.count { !it.archived } < 2) Text("Add two accounts in Accounts to record a transfer.")
@@ -215,6 +218,8 @@ internal fun DetailsSheet(
     onViewReceipt: (Receipt) -> Unit,
     onRemoveReceipt: (Receipt) -> Unit,
     onDelete: () -> Unit,
+    split: Boolean = false,
+    splitSection: @Composable () -> Unit = {},
 ) {
     val details = entry.details
     val transfer = details.direction == Direction.TRANSFER
@@ -231,7 +236,7 @@ internal fun DetailsSheet(
         if (transfer) Text("${account ?: "Unassigned"} to ${destination ?: "Unassigned"}")
         else {
             Text("Account: ${account ?: "Unassigned"}")
-            if (entry.alerts.isNotEmpty()) TextButton(onClick = onAssign) {
+            if (entry.alerts.isNotEmpty() && !split) TextButton(onClick = onAssign) {
                 Text(if (account == null) "Assign account" else "Change account")
             }
             Text(categoryText(details.category).ifBlank { "Choose a category" }, style = MaterialTheme.typography.titleSmall)
@@ -249,6 +254,7 @@ internal fun DetailsSheet(
                 alert.suffix?.let { "••$it" }, alert.reference?.let { "Ref $it" })
             Text(metadata.joinToString(", "), style = MaterialTheme.typography.bodySmall)
         }
+        splitSection()
         HorizontalDivider()
         Text("Receipts", style = MaterialTheme.typography.titleSmall)
         for (receipt in entry.receipts) {
@@ -260,10 +266,10 @@ internal fun DetailsSheet(
         TextButton(onClick = onAddReceipt) { Text("Add receipt photo") }
         HorizontalDivider()
         AccentButton("Edit details", onEdit, Modifier.fillMaxWidth())
-        if (entry.alerts.distinctBy { it.direction }.size == 1) TextButton(onClick = onTransfer) {
+        if (!split && entry.alerts.distinctBy { it.direction }.size == 1) TextButton(onClick = onTransfer) {
             Text(if (transfer) "Link a matching alert" else "Convert to transfer")
         }
-        TextButton(onClick = onDelete) { Text("Delete transaction", color = MaterialTheme.colorScheme.error) }
+        TextButton(onClick = onDelete) { Text(if (split) "Delete whole payment" else "Delete transaction", color = MaterialTheme.colorScheme.error) }
     }
 }
 

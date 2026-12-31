@@ -263,10 +263,22 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 onViewReceipt = { previewId = it.id; sheet = "preview" },
                 onRemoveReceipt = { removingReceiptId = it.id; sheet = null },
                 onDelete = { deletingId = entry.id; sheet = null },
+                split = entry.isSplit(transactions),
+                splitSection = {
+                    SplitSection(entry, transactions, snapshot.accounts, onSplit = { sheet = "split" }) {
+                        change(after = { selectedId = entry.splitOf ?: entry.id }) { ledger.unsplit(entry.id) }
+                    }
+                },
             )
         }
+        "split" -> selected?.let { entry ->
+            SplitSheet(entry, snapshot, { sheet = "details" }) { parts ->
+                // The other parts are written again, so the details return to the first one.
+                change(after = { selectedId = entry.splitOf ?: entry.id; sheet = "details" }) { ledger.split(entry.id, parts) }
+            }
+        }
         "edit" -> selected?.let { entry ->
-            EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }) { details, _ ->
+            EntryEditorSheet(entry, snapshot, 0, { sheet = "details" }, locked = entry.isSplit(transactions)) { details, _ ->
                 change(after = { sheet = "details" }) { ledger.save(entry.id, details) }
             }
         }
@@ -324,9 +336,11 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         )
     }
     deletingId?.let { id ->
+        val parts = transactions.firstOrNull { it.id == id }?.let { splitGroup(it, transactions).size } ?: 0
         AlertDialog(
             onDismissRequest = { deletingId = null; sheet = "details" },
-            title = { Text("Delete transaction?") },
+            title = { Text(if (parts > 0) "Delete whole payment?" else "Delete transaction?") },
+            text = if (parts > 0) ({ Text("All $parts parts of this split payment will be deleted.") }) else null,
             confirmButton = {
                 TextButton(onClick = {
                     deletingId = null
