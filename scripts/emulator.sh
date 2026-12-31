@@ -3,20 +3,29 @@
 set -euo pipefail
 
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
-toolchain_dir="$project_dir/.android-dev"
+# The physical path, so worktrees can link to one toolchain and share its Gradle daemon.
+toolchain_dir=$(cd -- "$project_dir/.android-dev" && pwd -P)
 export ANDROID_HOME="$toolchain_dir/sdk" ANDROID_SDK_ROOT="$toolchain_dir/sdk"
 export GRADLE_USER_HOME="$toolchain_dir/gradle-cache"
 export ANDROID_USER_HOME="$toolchain_dir/avd-user" ANDROID_AVD_HOME="$toolchain_dir/avd"
 port=5580
 serial="emulator-$port"
 avd=m3_demo
-image='system-images;android-35;default;x86_64'
+image_dir=system-images/android-35/default/x86_64
+image_file=x86_64-35_r02.zip
+image_sha1=2d857d170c0d1b827149565da34b3383e5306f7f
 package=dev.m3.tracker
 shots="$toolchain_dir/shots"
 apk="$project_dir/app/build/outputs/apk/debug/app-debug.apk"
 test_apk="$project_dir/app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
 
 device() { "$ANDROID_HOME/platform-tools/adb" -s "$serial" "$@"; }
+
+# One build at a time: two at once can use up the memory of a small laptop.
+gradle() {
+    flock "$toolchain_dir/build.lock" "$toolchain_dir/gradle-8.9/bin/gradle" --project-dir "$project_dir" \
+        --offline --console=plain -q "$@"
+}
 
 only_emulator() {
     [[ "$(device shell getprop ro.kernel.qemu 2>/dev/null | tr -d '\r')" == 1 ||
@@ -26,10 +35,40 @@ only_emulator() {
 
 case "${1:-}" in
 setup)
-    mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
-    sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-    (yes || true) | "$sdkmanager" --sdk_root="$ANDROID_HOME" emulator "$image" >/dev/null
-    echo no | "$ANDROID_HOME/cmdline-tools/latest/bin/avdmanager" create avd --force --name "$avd" --package "$image" --device pixel_6
+    mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME/$avd.avd" "$toolchain_dir/dl"
+    [[ -x "$ANDROID_HOME/emulator/emulator" ]] ||
+        (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" emulator >/dev/null
+    if [[ ! -f "$ANDROID_HOME/$image_dir/system.img" ]]; then
+        # sdkmanager can hang on a download this large, and curl can resume.
+        archive="$toolchain_dir/dl/$image_file"
+        valid() { printf '%s  %s\n' "$image_sha1" "$archive" | sha1sum --check --status 2>/dev/null; }
+        valid || curl -fsS -C - --retry 30 --retry-all-errors --retry-delay 2 --speed-limit 20000 --speed-time 20 \
+            -o "$archive" "https://dl.google.com/android/repository/sys-img/android/$image_file"
+        valid
+        mkdir -p "$ANDROID_HOME/${image_dir%/*}"
+        unzip -qo "$archive" -d "$ANDROID_HOME/${image_dir%/*}"
+        rm -- "$archive"
+    fi
+    printf 'avd.ini.encoding=UTF-8\npath=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/$avd.avd" > "$ANDROID_AVD_HOME/$avd.ini"
+    cat > "$ANDROID_AVD_HOME/$avd.avd/config.ini" <<CONFIG
+AvdId=$avd
+PlayStore.enabled=false
+abi.type=x86_64
+avd.ini.encoding=UTF-8
+disk.dataPartition.size=3G
+hw.cpu.arch=x86_64
+hw.cpu.ncore=2
+hw.gpu.enabled=yes
+hw.gpu.mode=swiftshader
+hw.keyboard=yes
+hw.lcd.density=420
+hw.lcd.height=2400
+hw.lcd.width=1080
+hw.ramSize=1664
+image.sysdir.1=$image_dir/
+tag.id=default
+target=android-35
+CONFIG
     ;;
 start) # Stays in the foreground; run it in the background.
     exec "$ANDROID_HOME/emulator/emulator" -avd "$avd" -port "$port" -no-window -no-audio -no-boot-anim -no-snapshot \
@@ -42,9 +81,11 @@ wait)
     done
     echo "The emulator did not start." >&2; exit 1
     ;;
+compile) # Checks that the app and its tests compile, without packaging them.
+    gradle :app:compileDebugKotlin :app:compileDebugAndroidTestKotlin
+    ;;
 build)
-    "$toolchain_dir/gradle-8.9/bin/gradle" --project-dir "$project_dir" --offline --console=plain -q \
-        :app:assembleDebug :app:assembleDebugAndroidTest
+    gradle :app:assembleDebug :app:assembleDebugAndroidTest
     ;;
 install)
     only_emulator
@@ -106,5 +147,5 @@ sms) # sms AMOUNT "PAYEE" REFERENCE
     ;;
 log) only_emulator; device logcat -d -t 400 | grep -E "AndroidRuntime|FATAL|$package" | tail -40 ;;
 stop) only_emulator; device emu kill ;;
-*) echo "Usage: emulator.sh setup|start|wait|build|install|test|seed|open|tap|type|key|swipe|shot|dark|font|sms|log|stop" >&2; exit 2 ;;
+*) echo "Usage: emulator.sh setup|start|wait|compile|build|install|test|seed|open|tap|type|key|swipe|shot|dark|font|sms|log|stop" >&2; exit 2 ;;
 esac
