@@ -105,9 +105,16 @@ internal fun SpendingScreen(
     onMonth: (YearMonth) -> Unit,
     onSort: () -> Unit,
     onOpen: (Transaction) -> Unit,
+    onBudgets: () -> Unit = {},
 ) {
     val summary = remember(snapshot, month) { summarize(snapshot.transactions, month) }
     val categories = summary.categories
+    val budgets = remember(snapshot, month) { budgetStatuses(snapshot, month) }
+    val overall = budgets.firstOrNull { it.category.isEmpty() }
+    val limits = budgets.filter { it.category.isNotEmpty() }.associateBy { it.category }
+    // Budgets with nothing spent against them yet.
+    val unspent = budgets.filter { status -> status.category.isNotEmpty() && categories.none { it.name == status.category } }
+    val past = month < YearMonth.from(today)
     val review = remember(snapshot) { reviewText(snapshot.transactions) }
     var picked by rememberSaveable(month.toString()) { mutableStateOf<String?>(null) }
     var seeAll by rememberSaveable(month.toString(), picked) { mutableStateOf(false) }
@@ -133,10 +140,12 @@ internal fun SpendingScreen(
                 Column {
                     FitText("${inr(summary.spent)} spent", MaterialTheme.typography.headlineLarge)
                     MonthSwitcher(month, today, onMonth)
+                    if (overall != null) BudgetBar(overall, past, Modifier.padding(bottom = 4.dp))
                     if (categories.isEmpty()) EmptyNote(
                         if (month == YearMonth.from(today)) "Nothing spent yet this month. Your categories will show up here after your first payment."
                         else "Nothing spent in ${monthName(month, today)}.",
                     ) else Treemap(layout, selected) { picked = it }
+                    TextButton(onClick = onBudgets) { Text(if (budgets.isEmpty()) "Set budgets" else "Edit budgets") }
                     if (review != null) ActionStrip(review, "Sort", onSort, Modifier.padding(top = 12.dp))
                 }
             }
@@ -161,7 +170,7 @@ internal fun SpendingScreen(
                     }
                 }
                 if (selected == MORE) items(folded, key = { "more:${it.name}" }) {
-                    CategoryRow(it, summary.spent, false) { picked = it.name }
+                    CategoryRow(it, summary.spent, false, { picked = it.name }, limits[it.name], past)
                 } else {
                     items(if (seeAll) entries else entries.take(SHOWN), key = { it.id }) { entry ->
                         val date = dayLabel(localDate(entry.details.time), today)
@@ -177,18 +186,26 @@ internal fun SpendingScreen(
                     Text("All categories", Modifier.padding(top = 20.dp, bottom = 4.dp), style = MaterialTheme.typography.titleLarge)
                 }
                 items(categories, key = { "rank:${it.name}" }) { category ->
-                    CategoryRow(category, summary.spent, category.name == selected) {
+                    CategoryRow(category, summary.spent, category.name == selected, {
                         picked = category.name
                         scope.launch { listState.animateScrollToItem(1) }
-                    }
+                    }, limits[category.name], past)
                 }
+            } else if (unspent.isNotEmpty()) item(key = "ranked") {
+                Text("All categories", Modifier.padding(top = 20.dp, bottom = 4.dp), style = MaterialTheme.typography.titleLarge)
+            }
+            items(unspent, key = { "rank:${it.category}" }) {
+                CategoryRow(CategorySpending(it.category, 0, 0), summary.spent, false, onBudgets, it, past)
             }
         }
     }
 }
 
 @Composable
-private fun CategoryRow(category: CategorySpending, total: Long, selected: Boolean, onClick: () -> Unit) {
+private fun CategoryRow(
+    category: CategorySpending, total: Long, selected: Boolean, onClick: () -> Unit,
+    budget: BudgetStatus? = null, past: Boolean = false,
+) {
     Row(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp))
             .background(if (selected) MaterialTheme.ledger.accentSoft else Color.Transparent)
@@ -198,7 +215,8 @@ private fun CategoryRow(category: CategorySpending, total: Long, selected: Boole
         CategoryIcon(category.name)
         Column(Modifier.weight(1f)) {
             Text(label(category.name), style = MaterialTheme.typography.titleSmall)
-            Text("${share(category.paise, total)} of spending", color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (budget != null) BudgetBar(budget, past)
+            else Text("${share(category.paise, total)} of spending", color = MaterialTheme.colorScheme.onSurfaceVariant,
                 style = MaterialTheme.typography.bodySmall)
         }
         Text(inr(category.paise), style = MaterialTheme.typography.titleMedium)

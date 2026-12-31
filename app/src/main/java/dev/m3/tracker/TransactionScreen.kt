@@ -219,6 +219,7 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                         onSearch = { showPayments(null, Filter.ALL); focusSearch = true },
                         onSort = ::sort, onOpen = open,
                         onAllPayments = { showPayments(null, Filter.ALL) },
+                        onBudgets = { tab = Tab.SPENDING },
                     )
                     Tab.PAYMENTS -> PaymentsScreen(
                         snapshot, month, today, search, filter, accountFilter, calendar, focusSearch, onMonth,
@@ -226,7 +227,8 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                         onAccountFilter = { sheet = "accountFilter" }, onCalendar = { calendar = it },
                         onSearchFocused = { focusSearch = false }, onOpen = open,
                     )
-                    Tab.SPENDING -> SpendingScreen(snapshot, month, today, onMonth, onSort = ::sort, onOpen = open)
+                    Tab.SPENDING -> SpendingScreen(snapshot, month, today, onMonth, onSort = ::sort, onOpen = open,
+                        onBudgets = { sheet = "budgets" })
                     Tab.ACCOUNTS -> AccountsScreen(
                         ledger, snapshot,
                         onNew = { startAccountEditor(null) },
@@ -296,6 +298,9 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                     { showPayments(it.id, Filter.ALL); sheet = null }
                 },
             )
+        }
+        "budgets" -> BudgetsSheet(snapshot, today, { sheet = null }) { limits ->
+            change(after = { sheet = null }) { ledger.setBudgets(limits); BudgetAlerts.saved(context) }
         }
         "accountFilter" -> LedgerSheet("Filter by account", { sheet = null }) {
             TextButton(onClick = { accountFilter = null; sheet = null }) { Text("All accounts") }
