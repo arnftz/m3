@@ -74,8 +74,6 @@ internal fun AccountEditorSheet(
     onDismiss: () -> Unit,
     onSave: (String, AccountType, Long?, LocalDate?, Long?, LocalDate?) -> Unit,
     onArchive: ((Boolean) -> Unit)?,
-    onShowPayments: (() -> Unit)?,
-    onCheck: (() -> Unit)? = null,
 ) {
     var name by rememberSaveable(account?.id) { mutableStateOf(account?.name.orEmpty()) }
     var type by rememberSaveable(account?.id) { mutableStateOf(account?.type ?: AccountType.BANK) }
@@ -93,10 +91,6 @@ internal fun AccountEditorSheet(
     var goalDate by rememberSaveable(account?.id) { mutableStateOf(account?.goalDate?.toString().orEmpty()) }
     val goalPaise = if (type == AccountType.SAVINGS) parsePaise(goal) else null
     LedgerSheet(if (account == null) "New account" else "Edit account", onDismiss) {
-        if (onShowPayments != null) TextButton(onClick = onShowPayments) { Text("See payments") }
-        if (onCheck != null) OutlinedButton(
-            onClick = onCheck, Modifier.fillMaxWidth().heightIn(min = 48.dp), shape = RoundedCornerShape(14.dp),
-        ) { Text("Check balance") }
         LedgerField("Account name", name, { name = it })
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (choice in AccountType.entries) {

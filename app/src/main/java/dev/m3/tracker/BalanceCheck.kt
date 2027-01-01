@@ -135,7 +135,7 @@ internal fun CheckBalanceSheet(
             Text(if (cash) "M³ has no balance for this account yet. Count your cash to set it."
                 else "M³ has no balance for this account yet. What you type here sets it.")
         } else {
-            val balance = account.trackedBalance(snapshot.transactions)
+            val balance = account.trackedBalance(snapshot.transactions, today)
             Text(if (card) "M³ says you owe ${formatInr(balance.negate())}" else "M³ has ${formatInr(balance)}",
                 style = MaterialTheme.typography.titleLarge)
         }

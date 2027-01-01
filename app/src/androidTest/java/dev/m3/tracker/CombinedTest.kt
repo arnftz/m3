@@ -33,7 +33,8 @@ internal fun exerciseCombined(context: Context, name: String) {
             .let { check(it.paise == 20_000L && it.notes == "For a birthday" && it.tags == listOf("party")) }
 
         // Money back for one part lowers that part's budget, and never the bank balance.
-        ledger.setBudgets(mapOf("" to 70_000L, "Food" to 50_000L))
+        ledger.setBudget("", 70_000)
+        ledger.setBudget("Food", 50_000)
         check(budgetStatuses(snapshot(), january).all { it.level == BudgetLevel.NEAR })
         ledger.checkBalance(bank.id, 900_000, at(january.atDay(6)))
         val refund = ledger.save(null, EntryDetails(20_000, Direction.INCOME, "DEMO MART", Category(), at(january.atDay(9)), bank.id))
@@ -59,7 +60,8 @@ internal fun exerciseCombined(context: Context, name: String) {
         check(entry(id).spent == 100_000L && snapshot().transactions.size == 2)
         check(balance("Bank").compareTo(BigDecimal("9200")) == 0 && balance("Demo Friend").signum() == 0)
         ledger.delete(id)
-        ledger.setBudgets(emptyMap())
+        ledger.removeBudget("")
+        ledger.removeBudget("Food")
         Backup.restore(context, ledger, ByteArrayInputStream(zip))
         check(snapshot() == kept)
     }

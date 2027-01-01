@@ -1,6 +1,7 @@
 package dev.m3.tracker
 
 import android.Manifest
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -33,6 +34,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -59,11 +61,13 @@ import java.time.YearMonth
 
 private enum class Tab(val label: String, val icon: ImageVector) {
     HOME("Home", LedgerIcons.Home), PAYMENTS("Payments", LedgerIcons.Payments),
-    SPENDING("Spending", LedgerIcons.Spending), ACCOUNTS("Accounts", LedgerIcons.Accounts)
+    SPENDING("Insights", LedgerIcons.Spending), ACCOUNTS("Accounts", LedgerIcons.Accounts)
 }
 
 @Composable
-internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
+internal fun TransactionScreen(
+    ledger: Ledger, smsInitiallyEnabled: Boolean, openBudgets: Boolean = false, onBudgetsOpened: () -> Unit = {},
+) {
     val snapshot by ledger.snapshot.collectAsState()
     val transactions = snapshot.transactions
     val context = LocalContext.current
@@ -79,6 +83,17 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
     var filter by rememberSaveable { mutableStateOf(Filter.ALL) }
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var calendar by rememberSaveable { mutableStateOf(false) }
+    // Full pages opened from a tab.
+    var page by rememberSaveable { mutableStateOf<String?>(null) }
+    var pageAccount by rememberSaveable { mutableStateOf<Long?>(null) }
+    var budgetCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    var insightView by rememberSaveable { mutableStateOf(InsightView.CASH_FLOW) }
+    val display = remember(context) { context.getSharedPreferences("display", Context.MODE_PRIVATE) }
+    var hidden by remember { mutableStateOf(display.getBoolean("hide_balances", false)) }
+    val onHide = { hide: Boolean ->
+        hidden = hide
+        display.edit().putBoolean("hide_balances", hide).apply()
+    }
     var focusSearch by rememberSaveable { mutableStateOf(false) }
     // Null follows the current month, so the app moves on by itself when a new month starts.
     var pickedMonth by rememberSaveable { mutableStateOf<String?>(null) }
@@ -173,6 +188,9 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
     // Apart from the backup, so a failure in one does not stop the other.
     LaunchedEffect(ledger) { withContext(Dispatchers.IO) { RecurringReminder.schedule(context.applicationContext) } }
 
+    // The app can stay open past midnight, and every new payment is a good moment to look at the date.
+    LaunchedEffect(snapshot) { today = LocalDate.now() }
+
     val month = pickedMonth?.let(YearMonth::parse)?.takeIf { it <= YearMonth.from(today) } ?: YearMonth.from(today)
     val onMonth = { chosen: YearMonth -> pickedMonth = chosen.takeIf { it < YearMonth.from(today) }?.toString() }
     val open = { entry: Transaction ->
@@ -184,7 +202,32 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         filter = only
         accountFilter = account
         calendar = false
+        page = null
         tab = Tab.PAYMENTS
+    }
+    fun showInsights(view: InsightView) {
+        pickedMonth = null
+        insightView = view
+        page = null
+        tab = Tab.SPENDING
+    }
+    LaunchedEffect(openBudgets) {
+        if (openBudgets) {
+            sheet = null
+            showInsights(InsightView.BUDGETS)
+            onBudgetsOpened()
+        }
+    }
+    fun editBudget(category: String?) {
+        budgetCategory = category
+        page = "budget"
+    }
+    fun saveBudget(name: String, paise: Long) = change(after = { if (page == "budget") page = null }) {
+        BudgetAlerts.saved(context.applicationContext, ledger.setBudget(name, paise))
+    }
+    fun removeBudget(name: String) = change(after = { if (page == "budget") page = null }) {
+        ledger.removeBudget(name)
+        BudgetAlerts.saved(context.applicationContext, name)
     }
     fun sort() {
         val payments = transactions.filter { it.needsReview }
@@ -224,44 +267,83 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
         RecurringReminder.schedule(context.applicationContext)
     }
 
-    BackHandler(tab != Tab.HOME) { tab = Tab.HOME }
+    BackHandler(page != null || tab != Tab.HOME) { if (page != null) page = null else tab = Tab.HOME }
     val tabStates = rememberSaveableStateHolder()
+    val importHistory = { pickImport.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
+    val showMessage = { message: String -> scope.launch { snackbar.showSnackbar(message) }; Unit }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        snackbarHost = { SnackbarHost(snackbar) },
-        bottomBar = { BottomBar(tab, onTab = { tab = it }, onAdd = { sheet = "add" }) },
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-            tabStates.SaveableStateProvider(tab) {
-                when (tab) {
-                    Tab.HOME -> HomeScreen(
-                        snapshot, month, today, setup, onMonth,
-                        onScan = { context.startActivity(Intent(context, ScanActivity::class.java)) },
-                        onSearch = { showPayments(null, Filter.ALL); focusSearch = true },
-                        onSort = ::sort, onOpen = open,
-                        onAllPayments = { showPayments(null, Filter.ALL) },
-                        onBudgets = { tab = Tab.SPENDING },
-                        onRecurring = { sheet = "recurring" },
-                        onRemind = { saveRule(null, it.party, it.title, it.paise, it.every, it.anchor) },
-                        onDeclineRepeat = { saveRule(null, it.party, it.title, it.paise, it.every, it.anchor, active = false) },
+    CompositionLocalProvider(LocalBalancesHidden provides hidden) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            snackbarHost = { SnackbarHost(snackbar) },
+            bottomBar = {
+                if (page != "settings" && page != "budget") {
+                    BottomBar(tab, onTab = { page = null; tab = it }, onAdd = { sheet = "add" })
+                }
+            },
+        ) { padding ->
+            Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
+                val shown: Any = if (page == "account") "account:$pageAccount" else page ?: tab
+                if (page == "budget") {
+                    BudgetEditor(
+                        snapshot, today, budgetCategory, onEdit = ::editBudget, onBack = { page = null },
+                        onSave = ::saveBudget, onRemove = ::removeBudget,
                     )
-                    Tab.PAYMENTS -> PaymentsScreen(
-                        snapshot, month, today, search, filter, accountFilter, calendar, focusSearch, onMonth,
-                        onSearch = { search = it }, onFilter = { filter = it },
-                        onAccountFilter = { sheet = "accountFilter" }, onCalendar = { calendar = it },
-                        onSearchFocused = { focusSearch = false }, onOpen = open,
-                    )
-                    Tab.SPENDING -> SpendingScreen(snapshot, month, today, onMonth, onSort = ::sort, onOpen = open,
-                        onBudgets = { sheet = "budgets" })
-                    Tab.ACCOUNTS -> AccountsScreen(
-                        ledger, snapshot, today,
-                        onCheck = { startCheck(it.id) },
-                        onNew = { startAccountEditor(null) },
-                        onEdit = { startAccountEditor(null, it.id) },
-                        onImport = { pickImport.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) },
-                        onMessage = { message -> scope.launch { snackbar.showSnackbar(message) } },
-                    )
+                } else tabStates.SaveableStateProvider(shown) {
+                    if (page == "settings") SettingsScreen(
+                        ledger, smsEnabled, canPopUp, onBack = { page = null },
+                        onSms = {
+                            if (smsEnabled) context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                Uri.fromParts("package", context.packageName, null)))
+                            else askForSms.launch(Manifest.permission.RECEIVE_SMS)
+                        },
+                        onPopup = {
+                            context.startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.fromParts("package", context.packageName, null)))
+                        },
+                        onImport = importHistory, onMessage = showMessage,
+                    ) else if (page == "account") AccountPage(
+                        snapshot, pageAccount, today, onBack = { page = null },
+                        onEdit = { startAccountEditor(null, it.id) }, onCheck = { startCheck(it.id) },
+                        // The count shown is this month's, so the list opens on this month.
+                        onSeeAll = { pickedMonth = null; showPayments(it.id, Filter.ALL) }, onOpen = open,
+                    ) else when (tab) {
+                        Tab.HOME -> HomeScreen(
+                            snapshot, today, setup, onHide,
+                            onSetBalance = { account, paise -> change { ledger.checkBalance(account.id, paise) } },
+                            onAccounts = { tab = Tab.ACCOUNTS },
+                            onNewAccount = { startAccountEditor(null) },
+                            onNoAccount = { showPayments(null, Filter.NO_ACCOUNT) },
+                            onCashFlow = { showInsights(InsightView.CASH_FLOW) },
+                            onScan = { context.startActivity(Intent(context, ScanActivity::class.java)) },
+                            onSearch = { showPayments(null, Filter.ALL); focusSearch = true },
+                            onSort = ::sort, onOpen = open,
+                            onAllPayments = { chosen -> onMonth(chosen); showPayments(null, Filter.ALL) },
+                            onBudgets = { showInsights(InsightView.BUDGETS) },
+                            onRecurring = { sheet = "recurring" },
+                            onRemind = { saveRule(null, it.party, it.title, it.paise, it.every, it.anchor) },
+                            onDeclineRepeat = {
+                                saveRule(null, it.party, it.title, it.paise, it.every, it.anchor, active = false)
+                            },
+                        )
+                        Tab.PAYMENTS -> PaymentsScreen(
+                            snapshot, month, today, search, filter, accountFilter, calendar, focusSearch, onMonth,
+                            onSearch = { search = it }, onFilter = { filter = it },
+                            onAccountFilter = { sheet = "accountFilter" }, onCalendar = { calendar = it },
+                            onSearchFocused = { focusSearch = false }, onOpen = open,
+                        )
+                        Tab.SPENDING -> InsightsScreen(
+                            snapshot, month, today, insightView, onView = { insightView = it }, onMonth = onMonth,
+                            onSort = ::sort, onOpen = open, onEditBudget = ::editBudget,
+                        )
+                        Tab.ACCOUNTS -> AccountsScreen(
+                            snapshot, today, onHide,
+                            onOpen = { pageAccount = it.id; page = "account" },
+                            onCheck = { startCheck(it.id) },
+                            onNew = { startAccountEditor(null) },
+                            onSettings = { page = "settings" },
+                        )
+                    }
                 }
             }
         }
@@ -353,12 +435,6 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                 onArchive = account?.let {
                     { archived -> change(after = { sheet = accountEditorFrom }) { ledger.archive(it.id, archived) } }
                 },
-                onShowPayments = account?.takeIf { accountEditorFrom == null }?.let {
-                    { showPayments(it.id, Filter.ALL); sheet = null }
-                },
-                onCheck = account?.takeIf { accountEditorFrom == null && !it.archived && it.type in checkable }?.let {
-                    { startCheck(it.id) }
-                },
             )
         }
         "checkBalance" -> snapshot.accounts.firstOrNull { it.id == checkAccountId }?.let { account ->
@@ -383,9 +459,6 @@ internal fun TransactionScreen(ledger: Ledger, smsInitiallyEnabled: Boolean) {
                     change(after = { sheet = "checkBalance" }) { ledger.save(null, details, useLearnedCategory = true) }
                 }
             }
-        }
-        "budgets" -> BudgetsSheet(snapshot, today, { sheet = null }) { limits ->
-            change(after = { sheet = null }) { ledger.setBudgets(limits); BudgetAlerts.saved(context) }
         }
         "accountFilter" -> LedgerSheet("Filter by account", { sheet = null }) {
             TextButton(onClick = { accountFilter = null; sheet = null }) { Text("All accounts") }
@@ -455,7 +528,7 @@ private fun BottomBar(selected: Tab, onTab: (Tab) -> Unit, onAdd: () -> Unit) {
                     ) {
                         Surface(shape = RoundedCornerShape(12.dp),
                             color = if (chosen) MaterialTheme.ledger.accentSoft else MaterialTheme.colorScheme.background) {
-                            Icon(tab.icon, contentDescription = null, Modifier.padding(horizontal = 10.dp, vertical = 2.dp), color)
+                            Icon(tab.icon, contentDescription = null, Modifier.padding(horizontal = 11.dp, vertical = 3.dp), color)
                         }
                         FitText(tab.label, color = color, style = MaterialTheme.typography.labelSmall
                             .copy(fontWeight = if (chosen) FontWeight.Bold else FontWeight.Medium))
@@ -469,7 +542,7 @@ private fun BottomBar(selected: Tab, onTab: (Tab) -> Unit, onAdd: () -> Unit) {
                         color = MaterialTheme.ledger.accent, contentColor = MaterialTheme.ledger.onAccent,
                     ) {
                         Box(Modifier.size(60.dp, 56.dp), Alignment.Center) {
-                            Icon(LedgerIcons.Add, "Add a payment", Modifier.size(28.dp))
+                            Icon(LedgerIcons.AddPayment, "Add a payment", Modifier.size(28.dp))
                         }
                     }
                 }

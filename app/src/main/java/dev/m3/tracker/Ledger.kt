@@ -213,7 +213,8 @@ internal class Ledger private constructor(
                 LocalDate.parse(getString(5)), getInt(6) != 0)
         }
         mutableSnapshot.value =
-            LedgerSnapshot(applyRefunds(entries), accounts, options, payees, checks, budgets, recurring)
+            LedgerSnapshot(applyRefunds(entries), accounts, options, payees, checks, budgets, recurring,
+                loaded = true)
         loaded = true
     }
 
@@ -847,14 +848,23 @@ internal class Ledger private constructor(
         db.update("accounts", contentValuesOf("archived" to archived), "id = ?", arrayOf(id.toString()))
     }
 
-    /** Replaces every budget at once. A blank name is all spending; limits of zero or less are dropped. */
+    /**
+     * Sets one monthly limit and returns the name it is stored under. "" is all spending. A new name also becomes an
+     * expense category, so that payments can be sorted into it.
+     */
     @Synchronized
-    fun setBudgets(limits: Map<String, Long>) = write { db ->
-        db.delete("budgets", null, null)
-        for ((category, paise) in limits) {
-            if (paise > 0) db.insertOrThrow("budgets", null, contentValuesOf("category" to category, "paise" to paise))
-        }
+    fun setBudget(name: String, paise: Long): String = write { db ->
+        require(name.isEmpty() || name.isNotBlank()) { "Enter a category name." }
+        require(paise > 0)
+        val stored = if (name.isEmpty()) "" else storedName(expenseCategoryNames(snapshot.value), name.trim())
+        offer(db, Direction.EXPENSE, Category(stored))
+        db.insertWithOnConflict("budgets", null, contentValuesOf("category" to stored, "paise" to paise),
+            SQLiteDatabase.CONFLICT_REPLACE)
+        stored
     }
+
+    @Synchronized
+    fun removeBudget(name: String) = write { db -> db.delete("budgets", "category = ?", arrayOf(name)) }
 
     @Synchronized
     fun addReceipt(id: Long, receipt: Receipt) = write { db ->

@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -64,13 +65,59 @@ internal fun current(rule: RecurringRule, transactions: List<Transaction>, today
     if (!rule.active) return null
     var n = 0L
     while (rule.due(n + 1).minusDays(rule.every.lead) <= today) n++
+    return Due(rule, rule.due(n), paymentFor(rule, transactions, n))
+}
+
+/** The payment that settled period [n], counting one made a few days early. */
+private fun paymentFor(rule: RecurringRule, transactions: List<Transaction>, n: Long): Transaction? {
     val start = rule.due(n).minusDays(rule.every.lead)
     val end = rule.due(n + 1).minusDays(rule.every.lead)
-    val paid = transactions.filter {
+    return transactions.filter {
         it.details.direction != Direction.INCOME && repeatKey(it.details) == rule.party &&
             localDate(it.details.time).let { date -> date >= start && date < end }
     }.maxByOrNull { it.details.time }
-    return Due(rule, rule.due(n), paid)
+}
+
+/**
+ * What is yet to leave before the month ends. [paise] comes out of the money available, on the days in [dates];
+ * [onCard] is billed to a card and does not.
+ */
+internal data class StillDue(val paise: Long, val count: Int, val onCard: Long, val dates: List<Pair<LocalDate, Long>>)
+
+/**
+ * Unpaid bills up to the end of this month, late ones dated today, and expenses already entered with a later date,
+ * which today's balance does not include yet.
+ */
+internal fun stillDue(snapshot: LedgerSnapshot, today: LocalDate): StillDue {
+    val end = YearMonth.from(today).atEndOfMonth()
+    val transactions = snapshot.transactions
+    val cards = snapshot.accounts.filter { it.type == AccountType.CARD }.map { it.id }.toSet()
+    val dates = mutableListOf<Pair<LocalDate, Long>>()
+    var onCard = 0L
+    for (rule in snapshot.recurring) {
+        val due = current(rule, transactions, today) ?: continue
+        val byCard = transactions.filter {
+            it.details.direction != Direction.INCOME && repeatKey(it.details) == rule.party
+        }.maxByOrNull { it.details.time }?.details?.accountId in cards
+        var n = 0L
+        while (rule.due(n) < due.date) n++
+        var date = due.date
+        while (date <= end) {
+            if (paymentFor(rule, transactions, n) == null) {
+                if (byCard) onCard += rule.paise else dates += maxOf(date, today) to rule.paise
+            }
+            date = rule.due(++n)
+        }
+    }
+    val counted = available(snapshot, today).counted.map { it.id }.toSet()
+    for (entry in transactions) {
+        val date = localDate(entry.details.time)
+        if (entry.details.direction == Direction.EXPENSE && entry.details.accountId in counted && date > today &&
+            date <= end
+        ) dates += date to entry.details.paise
+    }
+    dates.sortBy { it.first }
+    return StillDue(dates.sumOf { it.second }, dates.size, onCard, dates)
 }
 
 /** Unpaid and either late or due within a week, soonest first. */

@@ -39,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -54,7 +53,8 @@ import java.util.Locale
 import kotlin.math.sqrt
 
 internal enum class Filter(val label: String) {
-    ALL("All"), EXPENSE("Expenses"), INCOME("Income"), TRANSFER("Transfers"), REVIEW("Review")
+    ALL("All"), EXPENSE("Expenses"), INCOME("Income"), TRANSFER("Transfers"), REVIEW("Review"),
+    NO_ACCOUNT("No account")
 }
 
 @Composable
@@ -80,8 +80,8 @@ internal fun PaymentsScreen(
     // The field must be on screen before it can take focus.
     LaunchedEffect(focusSearch) { if (focusSearch) listState.scrollToItem(0) }
     val query = search.trim()
-    // A search or the review queue must not miss older months.
-    val everyMonth = query.isNotEmpty() || filter == Filter.REVIEW
+    // A search, the review queue or the entries without an account must not miss older months.
+    val everyMonth = query.isNotEmpty() || filter == Filter.REVIEW || filter == Filter.NO_ACCOUNT
     val showCalendar = calendar && !everyMonth
     val shown = remember(snapshot, month, query, filter, accountFilter) {
         snapshot.transactions.filter { entry ->
@@ -92,8 +92,9 @@ internal fun PaymentsScreen(
                 Filter.INCOME -> details.direction == Direction.INCOME
                 Filter.TRANSFER -> details.direction == Direction.TRANSFER
                 Filter.REVIEW -> entry.needsReview
+                Filter.NO_ACCOUNT -> details.accountId == null
             }
-            val matchesAccount = accountFilter == null || details.accountId == accountFilter ||
+            val matchesAccount = accountFilter == null || filter == Filter.NO_ACCOUNT || details.accountId == accountFilter ||
                 details.destinationId == accountFilter
             matchesFilter && matchesAccount && (everyMonth || YearMonth.from(localDate(details.time)) == month) &&
                 (query.isEmpty() || listOf(details.party, details.note, details.category.label, categoryText(details.category), details.notes)
@@ -167,6 +168,7 @@ internal fun PaymentsScreen(
                 EmptyNote(when {
                     query.isNotEmpty() -> "No matching payments. Try another name or category."
                     filter == Filter.REVIEW -> "Nothing to sort. Every payment has a category and an account."
+                    filter == Filter.NO_ACCOUNT -> "Every payment has an account."
                     filter != Filter.ALL || accountFilter != null -> "No payments match these filters in ${monthName(month, today)}."
                     else -> "No payments in ${monthName(month, today)}. Tap the add button to record one."
                 })
@@ -213,14 +215,22 @@ private fun CalendarGrid(month: YearMonth, today: LocalDate, selected: Int, spen
                         val date = month.atDay(day)
                         val paise = spent[day] ?: 0
                         val chosen = day == selected
-                        val diameter = if (paise > 0) largest * (0.55f + 0.45f * sqrt(paise.toFloat() / most)) else largest * 0.75f
+                        val diameter = when {
+                            paise > 0 -> largest * (0.55f + 0.45f * sqrt(paise.toFloat() / most))
+                            chosen -> largest * 0.75f
+                            else -> largest * 0.55f
+                        }
                         val fill = when {
                             chosen -> colors.accent
                             paise > 0 -> colors.scale[2]
-                            else -> Color.Transparent
+                            else -> colors.markFaint
                         }
                         val description = date.format(DateTimeFormatter.ofPattern("d MMMM", Locale.ENGLISH)) +
-                            if (paise > 0) ", ${inr(paise)} spent" else ", nothing spent"
+                            when {
+                                date > today -> ", upcoming"
+                                paise > 0 -> ", ${inr(paise)} spent"
+                                else -> ", nothing spent"
+                            }
                         Box(
                             Modifier.weight(1f).height(cellHeight)
                                 .selectable(chosen, enabled = date <= today, role = Role.Button) { onSelect(day) }

@@ -105,6 +105,8 @@ internal data class LedgerSnapshot(
     /** Monthly limits by top-level category; a blank name is all spending. */
     val budgets: Map<String, Long> = emptyMap(),
     val recurring: List<RecurringRule> = emptyList(),
+    /** False until the database has been read, so that an empty ledger is not mistaken for a new one. */
+    val loaded: Boolean = false,
 )
 
 /**
@@ -135,10 +137,12 @@ internal fun localDate(time: Long): LocalDate =
 internal fun distinctTags(tags: List<String>): List<String> =
     tags.map(String::trim).filter(String::isNotEmpty).distinctBy { it.lowercase(Locale.ROOT) }
 
-internal fun Account.trackedBalance(transactions: List<Transaction>): BigDecimal {
+/** [through] leaves out entries dated after that day; null counts them all. */
+internal fun Account.trackedBalance(transactions: List<Transaction>, through: LocalDate? = null): BigDecimal {
     var balance = BigDecimal.valueOf(openingPaise ?: 0, 2)
     for ((_, entry) in transactions) {
         if (openingDate != null && localDate(entry.time) < openingDate) continue
+        if (through != null && localDate(entry.time) > through) continue
         val amount = BigDecimal.valueOf(entry.paise, 2)
         if (entry.accountId == id) {
             balance = if (entry.direction == Direction.INCOME) balance + amount else balance - amount

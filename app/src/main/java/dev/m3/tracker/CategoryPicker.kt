@@ -56,8 +56,12 @@ internal fun CategoryPicker(ranking: CategoryRanking, selected: Category, onSele
 }
 
 /** The existing category the owner typed, which may be stored with an emoji, or else the typed name. */
-internal fun storedName(names: List<String>, typed: String): String =
-    names.firstOrNull { it.equals(typed, ignoreCase = true) || categoryLabel(it).equals(typed, ignoreCase = true) } ?: typed
+internal fun storedName(names: List<String>, typed: String): String {
+    val name = typed.trim()
+    return names.firstOrNull { it.equals(name, ignoreCase = true) }
+        ?: names.firstOrNull { categoryLabel(it).equals(categoryLabel(name), ignoreCase = true) }
+        ?: name
+}
 
 /** Inline rather than a dialog, because a floating window cannot open one. */
 @Composable

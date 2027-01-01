@@ -3,6 +3,24 @@ package dev.m3.tracker
 import java.time.LocalDate
 import java.time.YearMonth
 
+/** Where one month's money went. [saved] and [lent] are transfers, so they are not part of [spent]. */
+internal data class MonthFlow(val received: Long, val spent: Long, val saved: Long, val lent: Long) {
+    val left: Long get() = received - spent
+}
+
+/** Savings and money lent are what went into those accounts less what came back, so either can be negative. */
+internal fun monthFlow(snapshot: LedgerSnapshot, month: YearMonth): MonthFlow {
+    val types = snapshot.accounts.associate { it.id to it.type }
+    val entries = snapshot.transactions.filter { YearMonth.from(localDate(it.details.time)) == month }
+    fun movedInto(type: AccountType): Long = entries.filter { it.details.direction == Direction.TRANSFER }.sumOf {
+        val into = if (types[it.details.destinationId] == type) it.details.paise else 0L
+        val outOf = if (types[it.details.accountId] == type) it.details.paise else 0L
+        into - outOf
+    }
+    return MonthFlow(entries.sumOf { it.received }, entries.sumOf { it.spent },
+        movedInto(AccountType.SAVINGS), movedInto(AccountType.DEBT))
+}
+
 internal data class CategorySpending(val name: String, val paise: Long, val payments: Int)
 
 /** One month's totals. Transfers, which include savings and money lent to friends, are neither spending nor income. */

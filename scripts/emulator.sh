@@ -105,8 +105,11 @@ test) # Uses its own test databases, so seeded data stays.
     ;;
 seed)
     only_emulator
-    python3 "$project_dir/scripts/seed-demo.py" "$ANDROID_HOME/platform-tools/adb" "$serial"
+    python3 "$project_dir/scripts/seed-demo.py" "$ANDROID_HOME/platform-tools/adb" "$serial" "${2:-}"
     ;;
+day) # day 2027-01-22: sets the emulator's date, to see a later part of a month. Seed the same day.
+    only_emulator; device root >/dev/null; device wait-for-device
+    device shell "settings put global auto_time 0; date $(date -d "$2 21:05" +%m%d%H%M%Y)" ;;
 open)
     only_emulator
     device shell "input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard; am start -W -n $package/.MainActivity" | grep -E 'Status|TotalTime'
@@ -154,5 +157,5 @@ sms) # sms AMOUNT "PAYEE" REFERENCE
     ;;
 log) only_emulator; device logcat -d -t 400 | grep -E "AndroidRuntime|FATAL|$package" | tail -40 ;;
 stop) only_emulator; device emu kill ;;
-*) echo "Usage: emulator.sh setup|start|wait|compile|build|install|test|seed|open|tap|type|key|swipe|shot|dark|font|sms|log|stop" >&2; exit 2 ;;
+*) echo "Usage: emulator.sh setup|start|wait|compile|build|install|test|seed|day|open|tap|type|key|swipe|shot|dark|font|sms|log|stop" >&2; exit 2 ;;
 esac

@@ -13,6 +13,8 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import java.time.YearMonth
 
+internal const val ACTION_OPEN_BUDGETS = "dev.m3.tracker.OPEN_BUDGETS"
+
 internal data class BudgetAlert(val key: String, val status: BudgetStatus)
 
 /** What to show, what to take down, and what has now been said. */
@@ -22,10 +24,11 @@ internal fun budgetKey(month: YearMonth, level: BudgetLevel, category: String): 
 
 /**
  * Each level is said once a month, even if spending drops back and rises again. Going straight over says only that.
- * With [quiet], for budgets that were just changed, what already holds counts as said and the rest starts afresh.
+ * The [changed] budget, which the owner has just saved or removed, starts afresh: what already holds for it counts as
+ * said. Null when none was changed. A blank name is all spending.
  */
 internal fun budgetAlerts(
-    statuses: List<BudgetStatus>, month: YearMonth, told: Set<String>, quiet: Boolean = false,
+    statuses: List<BudgetStatus>, month: YearMonth, told: Set<String>, changed: String? = null,
 ): BudgetNews {
     val notify = mutableListOf<BudgetAlert>()
     val holding = mutableSetOf<String>()
@@ -34,10 +37,11 @@ internal fun budgetAlerts(
         holding += budgetKey(month, BudgetLevel.NEAR, status.category)
         if (status.level == BudgetLevel.OVER) holding += budgetKey(month, BudgetLevel.OVER, status.category)
         val key = budgetKey(month, status.level, status.category)
-        if (!quiet && key !in told) notify += BudgetAlert(key, status)
+        if (status.category != changed && key !in told) notify += BudgetAlert(key, status)
     }
     val cancel = told.filter { it.startsWith("$month|") && it !in holding }.toSet()
-    val said = if (quiet) emptyList() else told.filter { it.startsWith("$month|") }
+    val afresh = changed?.let { name -> BudgetLevel.entries.map { budgetKey(month, it, name) }.toSet() }.orEmpty()
+    val said = told.filter { it.startsWith("$month|") && it !in afresh }
     return BudgetNews(notify, cancel, holding + said)
 }
 
@@ -54,24 +58,24 @@ internal object BudgetAlerts {
         val app = context.applicationContext
         handler.removeCallbacksAndMessages(pending)
         handler.postAtTime(
-            { PaymentInbox.worker.execute { runCatching { run(app, quiet = false) } } },
+            { PaymentInbox.worker.execute { runCatching { run(app, changed = null) } } },
             pending, SystemClock.uptimeMillis() + SETTLE_MILLIS,
         )
     }
 
-    /** Call right after the owner saves budgets: they have just seen where each one stands. */
-    fun saved(context: Context) {
-        runCatching { run(context.applicationContext, quiet = true) }
+    /** Call right after the owner saves or removes a budget: they have just seen where that one stands. */
+    fun saved(context: Context, changed: String) {
+        runCatching { run(context.applicationContext, changed) }
     }
 
     @Synchronized
-    private fun run(context: Context, quiet: Boolean) {
+    private fun run(context: Context, changed: String?) {
         val ledger = Ledger.of(context)
         ledger.ensureLoaded()
         val month = YearMonth.now()
         val preferences = context.getSharedPreferences("budget_alerts", Context.MODE_PRIVATE)
         val news = budgetAlerts(budgetStatuses(ledger.snapshot.value, month), month,
-            preferences.getStringSet("told", null).orEmpty(), quiet)
+            preferences.getStringSet("told", null).orEmpty(), changed)
         val manager = NotificationManagerCompat.from(context)
         news.cancel.forEach { manager.cancel(it, NOTIFICATION_ID) }
         var told = news.told
@@ -97,7 +101,9 @@ internal object BudgetAlerts {
         )
         fun builder() = NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_payment)
         val status = alert.status
+        // The action keeps this PendingIntent apart from the bill reminders', which also open MainActivity.
         val open = Intent(context, MainActivity::class.java)
+            .setAction(ACTION_OPEN_BUDGETS)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         manager.notify(alert.key, NOTIFICATION_ID, builder()
             .setContentTitle(status.label + if (status.level == BudgetLevel.OVER) " is over budget" else " is close to its budget")

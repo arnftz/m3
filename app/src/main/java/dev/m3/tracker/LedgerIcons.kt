@@ -12,7 +12,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathParser
 import androidx.compose.ui.unit.dp
 
-private fun icon(name: String, path: String, width: Float = 1.8f): ImageVector =
+private fun icon(name: String, path: String, width: Float = 1.9f): ImageVector =
     ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).addPath(
         PathParser().parsePathString(path).toNodes(), stroke = SolidColor(Color.Black), strokeLineWidth = width,
         strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round,
@@ -34,16 +34,30 @@ internal object LedgerIcons {
     val Savings = icon("savings", "M5 9h14v11H5zM8 9V7a4 4 0 0 1 8 0v2M12 13v3")
     val Home = icon("home", "M4 11l8-7 8 7v9h-5v-6H9v6H4z")
     val Payments = icon("payments", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01")
-    val Spending = icon("spending", "M5 20V10M12 20V4M19 20v-7", 2.2f)
+    val Spending = icon("spending", "M5 20V10M12 20V4M19 20v-7")
     val Accounts = icon("accounts", "M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7l12-4v4M17 13.5h.01")
     val Calendar = icon("calendar", "M4 6h16v14H4zM4 10h16M8 3v4M16 3v4")
-    val Search = icon("search", "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4", 2f)
-    val Scan = icon("scan", "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16", 2f)
-    val Add = icon("add", "M12 5v14M5 12h14", 2.4f)
+    val Search = icon("search", "M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4")
+    val Scan = icon("scan", "M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M4 12h16")
+    private const val PLUS = "M12 5v14M5 12h14"
+    val Add = icon("add", PLUS)
+    val AddPayment = icon("addPayment", PLUS, 2.4f)
     val Close = icon("close", "M6 6l12 12M18 6 6 18", 2.2f)
-    val Left = icon("left", "M15 6l-6 6 6 6", 2.2f)
-    val Right = icon("right", "M9 6l6 6-6 6", 2.2f)
-    val Down = icon("down", "M6 9l6 6 6-6", 2.2f)
+    val Left = icon("left", "M15 6l-6 6 6 6")
+    val Right = icon("right", "M9 6l6 6-6 6")
+    val Down = icon("down", "M6 9l6 6 6-6")
+
+    private const val EYE_OUTLINE = "M2 12c3-5 6-7 10-7s7 2 10 7c-3 5-6 7-10 7s-7-2-10-7z"
+    val Eye = icon("eye", EYE_OUTLINE + "M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z")
+    val EyeOff = icon("eyeOff", EYE_OUTLINE + "M4 4l16 16")
+    val Settings = icon("settings",
+        "M4 7h9M17 7h3M4 17h3M11 17h9M15 9.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5zM9 19.5a2.5 2.5 0 1 0 0-5 2.5 2.5 0 0 0 0 5z")
+    val Edit = icon("edit", "M4 20l1-5L16 4l4 4L9 19zM14 6l4 4")
+    val Check = icon("check", "M5 12l5 5 9-10", 2.4f)
+    val Bell = icon("bell", "M6 17V11a6 6 0 0 1 12 0v6l2 2H4zM10 21h4")
+    val Widget = icon("widget", "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM16.5 14v6M13.5 17h6")
+    val Upload = icon("upload", "M12 20V9M8 13l4-4 4 4M5 4h14")
+    val Export = icon("export", "M6 3h8l4 4v14H6zM12 10v7M9 14l3 3 3-3")
 
     /** Words that appear in category names. Kept in here so every icon exists before the list is built. */
     val byWord = listOf(

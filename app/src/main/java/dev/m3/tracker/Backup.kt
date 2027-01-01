@@ -6,18 +6,12 @@ import android.database.DatabaseErrorHandler
 import android.database.sqlite.SQLiteDatabase
 import android.net.Uri
 import android.provider.DocumentsContract
-import android.text.format.DateFormat
+import android.text.format.DateUtils
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -29,8 +23,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -44,7 +36,6 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
-import java.util.Date
 import java.util.UUID
 import java.util.zip.ZipEntry
 import java.util.zip.ZipException
@@ -267,7 +258,7 @@ internal object Backup {
 
 /** Writes the weekly backup if a folder has been chosen. Call when the app opens, off the main thread. */
 internal fun backUpIfDue(context: Context, ledger: Ledger) {
-    // A failure leaves the last backup date as it was, which the Accounts tab shows.
+    // A failure leaves the last backup date as it was, which Settings shows.
     runCatching {
         if (Backup.folder(context) != null && Backup.isDue(Backup.lastBackup(context), System.currentTimeMillis())) {
             Backup.toFolder(context, ledger)
@@ -275,8 +266,7 @@ internal fun backUpIfDue(context: Context, ledger: Ledger) {
     }
 }
 
-/** Backup, restore and export controls, shown at the end of the Accounts tab. */
-@OptIn(ExperimentalLayoutApi::class)
+/** Backup, restore and export controls, shown in Settings. */
 @Composable
 internal fun BackupSection(ledger: Ledger, onMessage: (String) -> Unit) {
     val context = LocalContext.current.applicationContext
@@ -327,28 +317,23 @@ internal fun BackupSection(ledger: Ledger, onMessage: (String) -> Unit) {
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Backup", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleMedium)
-        Text(
-            if (last == 0L) "No backup yet. Choose a folder and M³ backs up there every week."
-            else "Last backup ${DateFormat.getMediumDateFormat(context).format(Date(last))}",
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        Text("Backup and CSV files are not encrypted. Anyone who has them can read them.",
-            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            val target = Modifier.heightIn(min = 48.dp)
-            AccentButton("Back up now", { if (folder == null) pickFolder.launch(null) else backUp() }, enabled = !busy)
-            OutlinedButton(
-                onClick = { pickBackup.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream")) },
-                target, enabled = !busy,
-            ) { Text("Restore") }
-            OutlinedButton(onClick = { export.launch("m3-export-${LocalDate.now()}.csv") }, target, enabled = !busy) {
-                Text("Export CSV")
-            }
-            if (folder != null) TextButton(onClick = { pickFolder.launch(folder) }, target, enabled = !busy) {
-                Text("Change folder")
-            }
+    Column {
+        val lastBackup = if (last == 0L) "No backup yet" else {
+            val ago = DateUtils.getRelativeTimeSpanString(last, System.currentTimeMillis(), DateUtils.DAY_IN_MILLIS)
+            "Last backup ${ago.toString().replaceFirstChar(Char::lowercase)}"
+        }
+        SettingRow(
+            LedgerIcons.Upload, "Backup", "$lastBackup · Unencrypted",
+            "Back up", !busy,
+        ) { if (folder == null) pickFolder.launch(null) else backUp() }
+        SettingRow(LedgerIcons.Down, "Restore", "Replace everything with a backup", enabled = !busy) {
+            pickBackup.launch(arrayOf("application/zip", "application/x-zip-compressed", "application/octet-stream"))
+        }
+        SettingRow(LedgerIcons.Export, "Export as CSV", "Unencrypted spreadsheet", enabled = !busy) {
+            export.launch("m3-export-${LocalDate.now()}.csv")
+        }
+        if (folder != null) TextButton({ pickFolder.launch(folder) }, Modifier.heightIn(min = 48.dp), enabled = !busy) {
+            Text("Change backup folder")
         }
     }
 

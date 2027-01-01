@@ -6,19 +6,54 @@ M³ is a personal Android money tracker for India. The everyday workflow should 
 
 When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
 
-## Status (1 January 2027, version 0.8.0)
+## Status (1 January 2027, version 0.9.0)
 
-0.8.0 was installed on the owner's phone on 1 January 2027 with its data intact. It upgraded the database to schema 6, which 0.7.0 cannot open. Builds for the phone must use the key in `~/.android/debug.keystore`; `scripts/emulator.sh build` does. The popup still has to be confirmed with a real payment.
+The phone reported M³ 0.9.0 (version code 10) when it reconnected over ADB. The revised 0.9.0 APK from the Codex work below is built and verified on the emulator. Phone installation of that revision is pending the owner's instruction. Builds for the phone use `~/.android/debug.keystore` through `scripts/emulator.sh build`. Both builds use schema 6. The popup still has to be confirmed with a real payment.
+
+## Latest work from Codex
+
+- Work is on `new-views`. The working tree contains the original Claude changes and the Codex follow-up. There is no commit for the combined 0.9.0 work yet.
+- The design reference is the owner's downloaded `M³ new views.html` in the repository root. The approved variants are **Home B** and **Budgets A**. The owner also asked for every chart to stay visible when its data is missing. Keep the gray placeholders, the balance forecast when there is enough history, and the neutral empty days in the Payments calendar.
+- Codex checked the nine applicable boards against the app and revised the differences. `TransactionScreen.kt` now routes Add Budget, Change Budget and Settings as full pages without the bottom tabs. Home before a starting balance has its month switcher and three totals. Cash Flow and Spending use the artifact's chart sizes and order. Spending's extra payment and category details remain reachable below the overview. Settings uses compact status and disclosure copy. All 95 icon instances across the selected boards matched the updated vector paths and stroke widths in `LedgerIcons.kt`.
+- Latest build is `app/build/outputs/apk/debug/app-debug.apk`. Gradle built the app and test APKs, and `apksigner verify` passed. The emulator instrumentation suite passed. Live and empty screens were checked on the emulator, and a demo budget was created, edited and removed through the new full-page editor. For instrumentation diagnostics, run `adb -s emulator-5580 shell am instrument -w -r dev.m3.tracker.test/dev.m3.tracker.LedgerUpgradeTest` after installing both APKs. The raw flag exposes the completion code that the wrapper can otherwise miss.
+- Codex verified the phone connection and read the installed version. The owner's phone ledger and package were untouched during this work. The prior Claude session already handled the opening balance before January. The owner asked to be told when the APK was ready, and Codex reported that it was ready. Confirm any later installation request against the owner's latest message.
+- The nine-screen **pre-fix** visual comparison is in `.android-dev/shots/m3-artifact-comparison.pdf`. Post-fix emulator captures are in `/tmp/m3-revision-review/` if still available.
+
+### Where to find the chats
+
+The main Codex conversation for this handover is stored locally at:
+
+```text
+/home/arnftz/.codex/sessions/2027/01/01/rollout-2027-01-01T10-41-37-01a2cfa9-211d-7b23-b726-1140e45ca628.jsonl
+```
+
+Codex stores its other sessions in `~/.codex/sessions/YYYY/MM/DD/`. The rollout JSONL contains many event types. For the conversation, read `response_item` records where `payload.type` is `message` and `payload.role` is `user` or `assistant`. The most relevant turns start with “do it”, “verify all the screens and icons”, and “make the changes”.
+
+The preceding Claude Code session is at `~/.claude-dato/projects/-home-arnftz-Projects-Personal-m-3/5576ac3e-2032-4041-bcd8-81792c14a26a.jsonl`. The chart-placeholder request is near line 1642. The prior session hit its usage limit while reading chart code.
+
+## Product and data notes
 
 **Popup.** Every new payment opens a card, including repeat payees. `PaymentOverlay` shows it as a floating window (`TYPE_APPLICATION_OVERLAY`), because OxygenOS blocks activities started from the background even with "display over other apps". Dialogs and dropdowns cannot open from that window. Apps such as Google Pay can hide floating windows, so the card may only appear after leaving them. `PaymentPrompt` also posts a notification, removed once the card has focus. `PaymentPopupActivity` shows the same card from the notification or a Sort button. `PaymentCard.kt` is the card: one tap saves, then Undo, and it closes itself after five seconds.
 
 **Spending, Friend or Savings.** Money lent or saved is a transfer to a `DEBT` or `SAVINGS` account, one account per friend, so it never counts as spending. `payee_accounts` remembers such payees; the popup suggests them again but never files them without a tap.
 
-**Design.** The owner picked a mix of three mock-ups: daily bars on Home, a treemap on Spending, a bubble calendar in Payments and one-tap tiles in the popup, all in one style (white, near-black ink, bright green fills, Familjen Grotesk). Do not copy Dato Khata's look. `LedgerTheme.kt` and `LedgerIcons.kt` hold the style. Bright green is a fill only; text uses `colorScheme.primary` or `ledger.income`. Category names keep their emoji in storage but are shown without it.
+**Design.** The owner picked a mix of three mock-ups: a treemap on Spending, a bubble calendar in Payments and one-tap tiles in the popup, all in one style (white, near-black ink, bright green fills, Familjen Grotesk). Do not copy Dato Khata's look. `LedgerTheme.kt` and `LedgerIcons.kt` hold the style. Bright green is a fill only; text uses `colorScheme.primary` or `ledger.income`. Category names keep their emoji in storage but are shown without it.
 
 **Backup.** `Backup.kt` writes a zip of the database and receipts to a folder the owner picks, weekly when the app opens, plus restore and CSV export. The files are not encrypted.
 
 The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
+
+## Balance, insights and settings (0.9.0)
+
+The owner could not see their balance, found Accounts too much like settings, and wanted budgets for any category. They chose the Home and Budgets layouts from mock-ups. They dropped the logo work: do not restart it unasked.
+
+- **Money available** (`Balance.kt`): bank, cash and wallet accounts that have a starting balance. Card debt is shown separately and never lowers it. Savings and friends are listed on their own.
+- **Home B** (`HomeScreen.kt`): the amount, the month's balance line with a dotted part for bills still due (`stillDue`), then in, out and left over. Gray placeholders keep the chart visible until three days of balance history are available. With one account and no starting balance, Home asks what the bank shows.
+- **The eye button** hides balances only, not payments (`LocalBalancesHidden`). Use `balanceText` for every balance.
+- **Insights** (`InsightsScreen.kt`) replaces the Spending tab: **Cash flow** (`CashFlow.kt`), **Spending** (`SpendingScreen.kt`, `SpendingInsights.kt`) and **Budgets** (`Budgets.kt`).
+- **Accounts** shows money only. Tapping an account opens `AccountPage.kt`. Alerts, widget, backup, export and import are in `SettingsScreen.kt`, behind the button at the top right.
+
+`scripts/emulator.sh day 2027-01-22` sets the emulator's date, and `seed 2027-01-22` fills the demo data up to it. Invented SMS still carry the computer's real time.
 
 ## Checks, plans and splits (0.8.0)
 
@@ -28,9 +63,9 @@ Every total uses `Transaction.spent` and `received`, which take refunds into acc
 - **Split** (`Splits.kt`): the original entry keeps its alerts and becomes the first part; the others point to it with `split_of`. A friend's part is a transfer. Amounts and accounts change only through **Edit split**, and deleting a part deletes the whole payment. A payment with a refund can't be split again or rejoined.
 - **Refunds** (`Refunds.kt`): `refund_of` links income to a purchase and lowers the month of the *purchase*, as the owner chose. Anything above the purchase stays income. Undoing a transfer does not bring back a refund link it cleared.
 - **Recurring** (`Recurring.kt`, `RecurringReminder.kt`): due dates count from the anchor date. M³ never records a due payment itself. It reminds the day before at about 9 am. Suggestions show on Home only when nothing else there asks for attention.
-- **Budgets** (`Budgets.kt`, `BudgetAlerts.kt`): a limit per top-level category and for all spending (`''`). The owner chose one notification at 80% and one when over, each at most once a month, even if spending drops and rises again.
+- **Budgets A** (`Budgets.kt`, `BudgetAlerts.kt`): a list of pace bars for top-level categories and all spending (`''`), with gray tracks before limits are set. Limits are saved one at a time with `setBudget`. A new category can be made while adding a budget. Changing a budget lets only that one alert again. The mark on each configured bar is today. The owner chose one notification at 80% and one when over, each at most once a month, even if spending drops and rises again.
 - **Goals** (`Goals.kt`): a target and date on a savings account. `saveAccount` clears them unless they are passed.
-- **Trends** (`Trends.kt`): the second view on Spending. The first, partly tracked month is left out of averages.
+- **Trends** (`Trends.kt`): the bars by month and changes inside Spending. The first, partly tracked month is left out of averages.
 
 `scripts/emulator.sh` runs everything on an emulator at port 5580 and refuses real devices: `setup`, `start`, `build`, `install`, `test`, `seed` (invented payments), `tap`, `shot`, `sms` and more.
 
@@ -38,8 +73,8 @@ Every total uses `Transaction.spent` and `received`, which take refunds into acc
 
 M³ reads Google Pay and Kotak811 notifications as well as SMS, because the owner finds the 811 ones faster.
 
-- `PaymentAlertListener` is a `NotificationListenerService`. It drops every package except `com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge` and `com.google.android.apps.nbu.paisa.user` before reading any text. The owner turns on notification access; Home and Accounts link to it. `PaymentInbox` is the single worker for SMS and app alerts.
-- `AppAlertParser` in `AppAlerts.kt` was written against made-up wording. No real 811 or Google Pay notification has been seen yet: check it against the first real one, with names and numbers masked. Alerts that mention an amount but cannot be read are kept in `noBackupFilesDir/unread-alerts.json` (last 20, no OTPs) and listed in Accounts.
+- `PaymentAlertListener` is a `NotificationListenerService`. It drops every package except `com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge` and `com.google.android.apps.nbu.paisa.user` before reading any text. The owner turns on notification access; Home and Settings link to it. `PaymentInbox` is the single worker for SMS and app alerts.
+- `AppAlertParser` in `AppAlerts.kt` was written against made-up wording. No real 811 or Google Pay notification has been seen yet: check it against the first real one, with names and numbers masked. Alerts that mention an amount but cannot be read are kept in `noBackupFilesDir/unread-alerts.json` (last 20, no OTPs) and listed in Settings.
 - On the owner's phone, Google Pay's "Google Pay" channel (`default`) was off, so nothing arrives from it. Very small payments may produce no alert at all.
 - One payment stays one entry. `Ledger.capture` matches an alert to one already heard from another source: same amount and direction, no conflicting account digits or 12-digit reference, within 15 minutes (3 if the names share no word). An equal reference always matches. A source reports each payment once, so equal payments stay separate. `sms_sources.payment` groups the alerts of one payment, also after its entry is deleted. Later alerts only fill in blanks and never open a second popup.
 - An app alert without account digits goes to the only bank account if it already has known digits. If the SMS then brings unknown digits, the account is cleared for review.
@@ -72,17 +107,17 @@ Start with an Android notification channel and direct actions. A high-importance
 
 ## Current implementation
 
-Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.8.0` (code 9), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.9.0` (code 10), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
 
 | File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
 | --- | --- |
 | `KotakSmsReceiver.kt` | Receives new telephony SMS broadcasts, reassembles parts, parses them, and saves on a single worker. |
-| `PaymentAlertListener.kt`, `AppAlerts.kt`, `AppAlertsSection.kt` | Google Pay and Kotak811 notifications: listener, parser, and the Accounts section. |
+| `PaymentAlertListener.kt`, `AppAlerts.kt`, `AppAlertsSection.kt` | Google Pay and Kotak811 notifications: listener, parser, and the Settings section. |
 | `QuickAdd.kt`, `ScanActivity.kt`, `QuickAddWidget.kt`, `UpiLink.kt` | Quick add, scan and pay screens, the home screen widget, and UPI link and answer parsing. |
 | `KotakParser.kt` | Parses supported Kotak UPI debit/credit templates, amounts, payees, references, and masked account suffixes. |
 | `Ledger.kt` and `LedgerModels.kt` | Database migration, CRUD, learned category and account mappings, review flags, transfers, and account balances. |
 | `TransactionScreen.kt` | App shell: bottom bar, shared month, permissions, and routes to sheets. |
-| `HomeScreen.kt`, `PaymentsScreen.kt`, `SpendingScreen.kt`, `AccountsScreen.kt` | The four tabs. `LedgerComponents.kt` holds shared rows, buttons and formatting; `Insights.kt` the month totals. |
+| `HomeScreen.kt`, `PaymentsScreen.kt`, `InsightsScreen.kt`, `AccountsScreen.kt` | The four tabs. `LedgerComponents.kt` holds shared rows, buttons and formatting; `Insights.kt` the month totals. |
 | `TransactionSheets.kt` and `AccountSheets.kt` | Entry and transfer editors, category and account assignment, account setup, and receipt UI. |
 | `ReceiptFiles.kt` | Copies selected receipt images into app-private files and handles preview and removal. |
 | `MainActivity.kt` and `LedgerTheme.kt` | Entry point and current Compose theme. |

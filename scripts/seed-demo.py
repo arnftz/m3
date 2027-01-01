@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 adb, serial = sys.argv[1:3]
+day_shown = sys.argv[3] if len(sys.argv) > 3 and sys.argv[3] else None  # another day to treat as today
 PACKAGE = "dev.m3.tracker"
 DATABASE = f"/data/data/{PACKAGE}/databases/ledger.db"
 
@@ -22,10 +23,10 @@ if not serial.startswith("emulator-") or b"1" not in device("shell", "getprop ro
 # The app creates the database itself, so the tables always match the installed version.
 device("shell", f"am start -W -n {PACKAGE}/.MainActivity && sleep 4 && am force-stop {PACKAGE}")
 
-today = dt.date.today()
+today = dt.date.fromisoformat(day_shown) if day_shown else dt.date.today()
 first = (today.replace(day=1) - dt.timedelta(days=100)).replace(day=1)
 rng = random.Random(3)
-now = dt.datetime.now()
+now = dt.datetime.combine(today, dt.time(21)) if day_shown else dt.datetime.now()
 
 
 def millis(day, hour, minute=0):
@@ -87,6 +88,7 @@ with tempfile.TemporaryDirectory() as folder:
         entry(month.replace(day=2), 8_500, "DEMO LANDLORD", "🧰 Utilities", "Hostel Room", note="Rent", hour=10)
         entry(month.replace(day=5), 2_000, "DEMO SAVER", direction="TRANSFER", target=savings, note="Goa trip")
         entry(month.replace(day=12), 299, "DEMO MOBILE", "🧰 Utilities", "Phone Recharge")
+        entry(month.replace(day=28), 1_200, "DEMO GYM", "🧘🏼 Health", "Gym Trainer")
         month = (month + dt.timedelta(days=32)).replace(day=1)
     shops = [("DEMO CAFE", "🍜 Food", "Eating out", 80, 450), ("DEMO MART", "🍜 Food", "Groceries", 150, 1200),
              ("DEMO AUTO", "🚖 Transport", "Auto", 40, 180), ("DEMO METRO", "🚖 Transport", "Cab & Metro", 20, 60),
@@ -104,6 +106,10 @@ with tempfile.TemporaryDirectory() as folder:
     entry(today - dt.timedelta(days=4), 600, "DEMO FRIEND", direction="TRANSFER", target=friend)
     entry(today, 180, "DEMO CAFE", "🍜 Food", "Eating out")
     entry(today, 75, "DEMO NEW STALL")
+    db.executemany("INSERT INTO budgets VALUES (?, ?)", [("", 25_000_00), ("🍜 Food", 7_000_00), ("🚖 Transport", 1_500_00),
+                                                        ("👬🏻 Social Life", 400_00), ("🧘🏼 Health", 3_000_00)])
+    db.execute("INSERT INTO recurring (party, title, paise, every, anchor) VALUES ('demo gym', 'Gym', 120000, 'MONTH', ?)",
+               (first.replace(day=28).isoformat(),))
     db.commit()
     db.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     db.execute("PRAGMA journal_mode = DELETE")
