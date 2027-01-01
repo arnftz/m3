@@ -62,7 +62,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.abs
 import kotlin.math.max
 
-/** Finds a UPI QR code with the camera and opens it in [PayActivity]. Pictures are read in memory and never kept. */
+/** Finds a UPI QR code with the camera and opens it in [PayActivity]. The camera’s pictures are read in memory and never kept. */
 class ScanActivity : ComponentActivity() {
     private var allowed by mutableStateOf(false)
     private var message by mutableStateOf<String?>(null)
@@ -136,7 +136,8 @@ class ScanActivity : ComponentActivity() {
             message = "That isn’t a UPI payment code"
             return false
         }
-        startActivity(Intent(this, PayActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(text.trim())))
+        startActivity(Intent(this, PayActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(text.trim()))
+            .putExtra(PayActivity.SCANNED, true))
         finish()
         return true
     }

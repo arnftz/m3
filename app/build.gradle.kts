@@ -14,8 +14,8 @@ android {
         applicationId = "dev.m3.tracker"
         minSdk = 26
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.9.0"
+        versionCode = 12
+        versionName = "0.9.2"
         testInstrumentationRunner = "dev.m3.tracker.LedgerUpgradeTest"
     }
 

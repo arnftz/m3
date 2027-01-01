@@ -11,17 +11,19 @@ private fun group(name: String, vararg subcategories: String): List<Category> =
 /** The starting list. Any category saved on an entry is added to it. */
 internal val defaultCategories: Map<Direction, List<Category>> = mapOf(
     Direction.EXPENSE to listOf(
-        group("🍜 Food", "Eating out", "Groceries", "Mess", "Snacks", "Beverages"),
-        group("👬🏻 Social Life", "Alc n Cigs", "Games", "Movies"),
+        group("🍜 Food", "Eating out", "Groceries", "Mess", "Snacks & Beverages"),
+        group("👬🏻 Social Life", "Alc n Cigs", "Games", "Movies", "Going out"),
         group("🚖 Transport", "Auto", "Cab & Metro", "Petrol", "Rental"),
         group("🎁 Gift"),
-        group("🧘🏼 Health", "Gym Trainer", "Health"),
+        group("🧘🏼 Health", "Gym Trainer", "Medical", "Supplements"),
+        group("🧴 Personal Care", "Hair Care", "Skin Care", "Toiletries"),
         group("🧥 Apparel", "Fashion", "Laundry"),
-        group("🧰 Utilities", "Phone Recharge", "Electronics", "Hostel Room"),
-        group("📙 Education", "School supplies"),
-        group("Other", "Outsourcing", "Adjustment"),
+        group("🛍️ Shopping", "Electronics", "Home"),
+        group("🧰 Utilities", "Phone Recharge", "Subscriptions", "Hostel Room"),
+        group("📙 Education", "Books & Supplies"),
+        group("Other", "Adjustment"),
     ).flatten(),
-    Direction.INCOME to listOf("💰 Salary", "🤑 Allowance", "🏅 Bonus", "💵 Petty cash", "Refund", "Other").map { Category(it) },
+    Direction.INCOME to listOf("💰 Salary", "🤑 Allowance", "🏅 Bonus", "Interest", "Refund", "Other").map { Category(it) },
 )
 
 /** Categories ordered by how likely they are for one payment. */

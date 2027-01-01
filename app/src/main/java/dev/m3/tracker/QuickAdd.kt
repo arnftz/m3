@@ -98,7 +98,13 @@ class PayActivity : ComponentActivity() {
         }
         enableEdgeToEdge()
         val ledger = Ledger.of(this)
-        setContent { LedgerTheme { SaveThenSort(ledger, ::finish) { onSaved -> Pay(ledger, link, onSaved, ::finish) } } }
+        val scanned = intent.getBooleanExtra(SCANNED, false)
+        setContent { LedgerTheme { SaveThenSort(ledger, ::finish) { onSaved -> Pay(ledger, link, scanned, onSaved, ::finish) } } }
+    }
+
+    override fun onDestroy() {
+        if (isFinishing) ScannedCode.forget(this)
+        super.onDestroy()
     }
 
     private fun handOver(data: Uri) {
@@ -107,6 +113,11 @@ class PayActivity : ComponentActivity() {
             if (callingActivity != null) pass.addFlags(Intent.FLAG_ACTIVITY_FORWARD_RESULT)
             if (runCatching { startActivity(pass) }.isSuccess) return
         }
+    }
+
+    companion object {
+        /** Set when the link came from a code M³ scanned, not from a page or another app. */
+        internal const val SCANNED = "scanned"
     }
 }
 
@@ -176,20 +187,27 @@ private fun QuickAdd(ledger: Ledger, onSaved: (PendingPayment) -> Unit, onClose:
     }
 }
 
-private enum class PayStep { ASK, PAYING, UNSURE, FAILED }
+private enum class PayStep { ASK, PAYING, PAID, UNSURE, FAILED }
 
+/**
+ * A [scanned] code is passed on exactly as it was, so its amount is typed in the payment app. M³ asks for it
+ * afterwards, and only if no alert from the bank has recorded the payment by then.
+ */
 @Composable
-private fun Pay(ledger: Ledger, link: UpiLink, onSaved: (PendingPayment) -> Unit, onClose: () -> Unit) {
+private fun Pay(ledger: Ledger, link: UpiLink, scanned: Boolean, onSaved: (PendingPayment) -> Unit, onClose: () -> Unit) {
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val snapshot by ledger.snapshot.collectAsState()
     var amount by rememberSaveable { mutableStateOf(link.paise?.let { BigDecimal.valueOf(it, 2).toPlainString() }.orEmpty()) }
     var step by rememberSaveable { mutableStateOf(PayStep.ASK) }
     var started by rememberSaveable { mutableStateOf(0L) }
+    var reference by rememberSaveable { mutableStateOf<String?>(null) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val paise = parsePaise(amount)
     val name = link.name.ifBlank { link.payee }
     LaunchedEffect(ledger) { withContext(Dispatchers.IO) { ledger.ensureLoaded() } }
 
-    fun record(reference: String?) {
+    fun record() {
         val paid = paise ?: return
         scope.launch {
             val key = "${AlertSource.M3_PAY.prefix}$started"
@@ -200,21 +218,40 @@ private fun Pay(ledger: Ledger, link: UpiLink, onSaved: (PendingPayment) -> Unit
                 .onFailure { step = PayStep.UNSURE; error = "Couldn’t save. Try again." }
         }
     }
+    // The bank's alert has recorded this payment, and its own card asks for the category.
+    val heard = scanned && (step == PayStep.PAYING || step == PayStep.UNSURE || step == PayStep.PAID) &&
+        snapshot.transactions.any { it.isAlertSince(started, link.paise) }
+    LaunchedEffect(heard) { if (heard) onClose() }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val answer = UpiOutcome.answer(result.data)
         when (UpiOutcome.of(answer)) {
-            UpiOutcome.PAID -> record(UpiOutcome.reference(answer))
+            UpiOutcome.PAID -> {
+                reference = UpiOutcome.reference(answer)
+                if (paise != null) record() else step = PayStep.PAID
+            }
             UpiOutcome.FAILED -> step = PayStep.FAILED
             UpiOutcome.UNKNOWN -> step = PayStep.UNSURE
         }
     }
     fun pay(app: AlertSource) {
-        val asked = paise ?: return
+        val asked = paise
+        if (asked == null && !scanned) return
         error = null
+        reference = null
         started = System.currentTimeMillis()
         step = PayStep.PAYING
         try {
-            launcher.launch(Intent(Intent.ACTION_VIEW, link.withAmount(asked)).setPackage(app.appPackage))
+            val plain = Intent(Intent.ACTION_VIEW, if (scanned || asked == null) Uri.parse(link.raw) else link.withAmount(asked))
+                .setPackage(app.appPackage)
+            val picture = if (scanned && app == AlertSource.GOOGLE_PAY)
+                runCatching { ScannedCode.share(context, link.raw, app.appPackage!!) }.getOrNull() else null
+            try {
+                launcher.launch(picture ?: plain)
+            } catch (problem: ActivityNotFoundException) {
+                // An older Google Pay may not take pictures.
+                if (picture == null) throw problem
+                launcher.launch(plain)
+            }
         } catch (_: ActivityNotFoundException) {
             step = PayStep.ASK
             error = "${app.appName} can’t open this. Try the other app."
@@ -224,39 +261,70 @@ private fun Pay(ledger: Ledger, link: UpiLink, onSaved: (PendingPayment) -> Unit
     val title = when (step) {
         PayStep.ASK -> "Pay $name"
         PayStep.PAYING -> "Waiting for the payment"
+        PayStep.PAID -> "How much did you pay?"
         PayStep.UNSURE -> "Did it go through?"
         PayStep.FAILED -> "Not paid"
     }
     AskCard(title, onClose) {
         if (step == PayStep.ASK) {
             if (link.name.isNotBlank()) Text(link.payee, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            AmountField(amount, { amount = it }, { pay(payApps.first()) }, fixed = link.paise != null)
-            if (!link.amountGoesAlong) Text("This shop’s code needs you to enter the same amount again in the payment app.",
+            if (scanned) Text(
+                if (link.paise == null) "You’ll enter the amount in the payment app."
+                else "The code asks for ${formatInr(BigDecimal.valueOf(link.paise, 2))}.",
+            )
+            else AmountField(amount, { amount = it }, { pay(payApps.first()) }, fixed = link.paise != null)
+            if (!scanned && !link.amountGoesAlong) Text("This shop’s code needs you to enter the same amount again in the payment app.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant)
             error?.let { Problem(it) }
-            MainButton("Pay with ${payApps.first().appName}", paise != null) { pay(payApps.first()) }
-            for (app in payApps.drop(1)) TextButton({ pay(app) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), paise != null) {
+            MainButton("Pay with ${payApps.first().appName}", scanned || paise != null) { pay(payApps.first()) }
+            for (app in payApps.drop(1)) TextButton({ pay(app) }, Modifier.fillMaxWidth().heightIn(min = 48.dp), scanned || paise != null) {
                 Text("Use ${app.appName}")
             }
         } else {
-            val asked = paise?.let { formatInr(BigDecimal.valueOf(it, 2)) }.orEmpty()
+            val asked = (if (scanned) link.paise else paise)?.let { formatInr(BigDecimal.valueOf(it, 2)) } ?: "the payment"
             Text(
                 when (step) {
                     PayStep.FAILED -> "The payment app says $asked to $name didn’t go through. Nothing was recorded."
+                    PayStep.PAID -> "Your payment to $name went through."
                     PayStep.UNSURE -> "The payment app didn’t say whether $asked to $name was paid. Check there before paying again."
-                    else -> "$asked to $name"
+                    else -> "$asked to $name".replaceFirstChar(Char::uppercase)
                 },
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite },
             )
+            if (scanned && link.paise == null && (step == PayStep.UNSURE || step == PayStep.PAID)) {
+                AmountField(amount, { amount = it }, ::record)
+            }
             error?.let { Problem(it) }
-            if (step == PayStep.FAILED) MainButton("Close", true, onClose)
-            else MainButton("Yes, record it", true) { record(null) }
-            TextButton({ if (step == PayStep.FAILED) record(null) else onClose() }, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (step == PayStep.FAILED) "It did go through, record it" else "No, it wasn’t paid")
+            when (step) {
+                PayStep.FAILED -> MainButton("Close", true, onClose)
+                PayStep.PAID -> MainButton("Record it", paise != null, ::record)
+                // Without an amount yet, the next step asks for it.
+                PayStep.PAYING -> MainButton("Yes, record it", true) { if (paise != null) record() else step = PayStep.PAID }
+                else -> MainButton("Yes, record it", paise != null, ::record)
+            }
+            TextButton(
+                {
+                    if (step != PayStep.FAILED) onClose()
+                    else if (paise != null) record() else step = PayStep.PAID
+                },
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            ) {
+                Text(when (step) {
+                    PayStep.FAILED -> "It did go through, record it"
+                    PayStep.PAID -> "Don’t record it"
+                    else -> "No, it wasn’t paid"
+                })
             }
         }
     }
 }
+
+/** Whether the bank or a payment app reported this expense after [started]. */
+internal fun Transaction.isAlertSince(started: Long, paise: Long?): Boolean =
+    details.direction == Direction.EXPENSE && alerts.any {
+        AlertSource.ofKey(it.key) !in setOf(AlertSource.HAND, AlertSource.M3_PAY) && it.direction == Direction.EXPENSE &&
+            it.time >= started && (paise == null || it.paise == paise)
+    }
 
 @Composable
 private fun AskCard(title: String, onClose: () -> Unit, content: @Composable () -> Unit) {

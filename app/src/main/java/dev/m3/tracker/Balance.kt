@@ -13,11 +13,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
@@ -34,7 +36,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-private const val SHORTEST_LINE = 3
+internal const val SHORTEST_LINE = 3
 
 private val spendable = setOf(AccountType.CASH, AccountType.BANK, AccountType.WALLET)
 
@@ -87,7 +89,10 @@ internal val LocalBalancesHidden = compositionLocalOf { false }
 @Composable
 internal fun balanceText(paise: Long): String = if (LocalBalancesHidden.current) "₹••••" else inr(paise)
 
-/** The balance over one month. [forecast] continues the line, dotted. Zero is always on the axis. */
+/**
+ * The balance over one month. [forecast] continues the line, dotted. Zero is always on the axis. [owed] is the part
+ * that belongs to others: a gray layer at the bottom, red where the balance no longer covers it.
+ */
 @Composable
 internal fun BalanceLine(
     points: List<DayBalance>,
@@ -97,6 +102,7 @@ internal fun BalanceLine(
     minimumDays: Int = SHORTEST_LINE,
     emptyState: String = "Waiting for more balance history.",
     chartHeight: Dp = 128.dp,
+    owed: Map<LocalDate, Long> = emptyMap(),
 ) {
     val shown = points.filter { YearMonth.from(it.date) == month }.sortedBy { it.date }
     val ahead = forecast.filter { YearMonth.from(it.date) == month && (shown.isEmpty() || it.date > shown.last().date) }
@@ -108,7 +114,8 @@ internal fun BalanceLine(
     val days = month.lengthOfMonth()
     val all = shown + ahead
     val low = minOf(0L, all.minOfOrNull { it.paise } ?: 0L)
-    val high = maxOf(0L, all.maxOfOrNull { it.paise } ?: 0L)
+    val anyOwed = shown.any { it.date in owed }
+    val high = maxOf(0L, all.maxOfOrNull { it.paise } ?: 0L, shown.maxOfOrNull { owed[it.date] ?: 0L } ?: 0L)
     val today = LocalDate.now()
     fun day(date: LocalDate) = date.format(DateTimeFormatter.ofPattern("d MMM", Locale.ENGLISH))
     val description = "Balance in ${monthName(month, today)}"
@@ -118,6 +125,7 @@ internal fun BalanceLine(
         else -> listOfNotNull(
             shown.firstOrNull()?.let { "${inr(it.paise)} on ${day(it.date)}" },
             shown.lastOrNull()?.takeIf { shown.size > 1 }?.let { "${inr(it.paise)} on ${day(it.date)}" },
+            shown.lastOrNull()?.let { owed[it.date] }?.let { "${inr(it)} of it owed to others" },
             ahead.lastOrNull()?.let { "expected ${inr(it.paise)} on ${day(it.date)}" },
         ).joinToString(", ")
     }
@@ -165,7 +173,18 @@ internal fun BalanceLine(
                     lineTo(x(shown.first().date), zero)
                     close()
                 }
-                drawPath(area, colors.accentSoft)
+                drawPath(area, if (anyOwed) colors.ownArea else colors.accentSoft)
+                if (anyOwed) {
+                    // Sloped like the balance line, so a payback never looks like a shortfall on the day between.
+                    val layer = Path().apply {
+                        moveTo(x(shown.first().date), zero)
+                        for (point in shown) lineTo(x(point.date), y(owed[point.date] ?: 0))
+                        lineTo(x(shown.last().date), zero)
+                        close()
+                    }
+                    drawPath(layer, colors.owedArea)
+                    clipPath(area, ClipOp.Difference) { drawPath(layer, scheme.error) }
+                }
                 drawPath(line, colors.mark, style = Stroke(2.5.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
             }
             if (ahead.isNotEmpty()) {

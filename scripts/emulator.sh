@@ -99,7 +99,7 @@ test) # Uses its own test databases, so seeded data stays.
     only_emulator
     device install -r "$apk" >/dev/null
     device install -r -t "$test_apk" >/dev/null
-    result=$(device shell am instrument -w "$package.test/$package.LedgerUpgradeTest" | tr -d '\r')
+    result=$(device shell am instrument -w -r "$package.test/$package.LedgerUpgradeTest" | tr -d '\r')
     echo "$result"
     grep -q 'INSTRUMENTATION_CODE: -1' <<<"$result"
     ;;

@@ -29,6 +29,8 @@ internal data class LedgerColors(
     val income: Color,
     /** Bars and other marks that are not selected, and days still to come. */
     val mark: Color, val markFaint: Color,
+    /** The balance chart when part of the money is somebody else's. */
+    val ownArea: Color, val owedArea: Color,
     /** Fills for amounts from largest to smallest. Text on them is always [onAccent]. */
     val scale: List<Color>,
 )
@@ -38,11 +40,13 @@ private val greens = listOf(0xFF1FC263, 0xFF74DD9B, 0xFF9CE8B7, 0xFFB9EFCB, 0xFF
 
 private val lightLedger = LedgerColors(
     accent = Color(0xFF22D36F), onAccent = ink, accentSoft = Color(0xFFDDF9E6), onAccentSoft = ink,
-    income = Color(0xFF00753A), mark = ink, markFaint = Color(0xFFE3E5E7), scale = greens,
+    income = Color(0xFF00753A), mark = ink, markFaint = Color(0xFFE3E5E7),
+    ownArea = Color(0xFF9CE8B7), owedArea = Color(0xFFC6CACE), scale = greens,
 )
 private val darkLedger = LedgerColors(
     accent = Color(0xFF22D36F), onAccent = ink, accentSoft = Color(0xFF173D28), onAccentSoft = Color(0xFFF2F3F4),
-    income = Color(0xFF4FE08A), mark = Color(0xFFD5D8DB), markFaint = Color(0xFF34373A), scale = greens,
+    income = Color(0xFF4FE08A), mark = Color(0xFFD5D8DB), markFaint = Color(0xFF34373A),
+    ownArea = Color(0xFF1F7A48), owedArea = Color(0xFF55595E), scale = greens,
 )
 
 private val light = lightColorScheme(

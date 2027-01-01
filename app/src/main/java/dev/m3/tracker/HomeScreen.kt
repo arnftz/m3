@@ -57,6 +57,7 @@ internal fun HomeScreen(
     onSetBalance: (Account, Long) -> Unit,
     onAccounts: () -> Unit,
     onNewAccount: () -> Unit,
+    onOwed: () -> Unit,
     onNoAccount: () -> Unit,
     onCashFlow: () -> Unit,
     onScan: () -> Unit,
@@ -105,7 +106,7 @@ internal fun HomeScreen(
                     if (!hasBalance) {
                         StartBalance(money.uncounted, onSetBalance, onAccounts, onNewAccount)
                         SetupMonthSummary(flow, month, today) { setupMonth = it.takeIf { it < current }?.toString() }
-                    } else MoneyAvailable(snapshot, money, today, onAccounts, onNoAccount)
+                    } else MoneyAvailable(snapshot, money, today, onAccounts, onOwed, onNoAccount)
                 }
                 if (hasBalance) {
                     if (setup != null) ActionStrip(setup.title, setup.action, setup.run, Modifier.padding(top = 16.dp), setup.detail)
@@ -149,7 +150,8 @@ internal fun HomeScreen(
 /** The balance, how it moved this month, where the bills will take it, and what it leaves out. */
 @Composable
 private fun MoneyAvailable(
-    snapshot: LedgerSnapshot, money: Available, today: LocalDate, onAccounts: () -> Unit, onNoAccount: () -> Unit,
+    snapshot: LedgerSnapshot, money: Available, today: LocalDate, onAccounts: () -> Unit, onOwed: () -> Unit,
+    onNoAccount: () -> Unit,
 ) {
     val month = YearMonth.from(today)
     val due = remember(snapshot, today) { stillDue(snapshot, today) }
@@ -163,7 +165,13 @@ private fun MoneyAvailable(
     val unassigned = remember(snapshot) { withoutAccount(snapshot.transactions) }
     FitText(balanceText(money.paise),
         MaterialTheme.typography.displayLarge.copy(fontSize = 64.sp, lineHeight = 82.sp, letterSpacing = (-2).sp))
-    BalanceLine(points, month, Modifier.padding(top = 8.dp), forecast, chartHeight = 150.dp)
+    val owed = remember(snapshot, today) { owed(snapshot, today) }
+    val owedByDay = remember(snapshot, today) { dailyOwed(snapshot, today) }
+    if (owed.isNotEmpty()) {
+        val charted = points.count { YearMonth.from(it.date) == month } >= SHORTEST_LINE
+        OwedLine(money.paise, owed, swatches = charted, onOwed)
+    }
+    BalanceLine(points, month, Modifier.padding(top = 8.dp), forecast, chartHeight = 150.dp, owed = owedByDay)
     val bills = if (due.count == 1) "1 bill" else "${due.count} bills"
     val card = if (due.onCard > 0) balanceText(due.onCard) else null
     val ahead = when {
@@ -271,7 +279,7 @@ private fun MonthSection(flow: MonthFlow, name: String, onClick: () -> Unit) {
         }
         val moved = listOfNotNull(
             flow.saved.takeIf { it != 0L }?.let { "${inr(abs(it))} ${if (it > 0) "to" else "from"} savings" },
-            flow.lent.takeIf { it != 0L }?.let { "${inr(abs(it))} ${if (it > 0) "lent" else "paid back to you"}" },
+            flow.lent.takeIf { it != 0L }?.let { "${inr(abs(it))} ${if (it > 0) "to" else "from"} friends" },
         )
         if (moved.isNotEmpty()) Text(moved.joinToString(), Modifier.padding(top = 8.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)

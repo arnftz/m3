@@ -126,7 +126,7 @@ internal fun CashFlowContent(
                         abs(flow.saved), share)
                 }
                 if (flow.lent != 0L) AsideRow(LedgerIcons.People,
-                    if (flow.lent > 0) "Lent to friends" else "Paid back by friends", abs(flow.lent), null)
+                    if (flow.lent > 0) "To friends" else "From friends", abs(flow.lent), null)
             }
         }
         item(key = "balance") {

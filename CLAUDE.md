@@ -6,7 +6,11 @@ M³ is a personal Android money tracker for India. The everyday workflow should 
 
 When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
 
-## Status (1 January 2027, version 0.9.0)
+## Status (2 January 2027, version 0.9.2)
+
+Version 0.9.2 (code 12) adds **money held for others** on Home (see below). It was installed on the owner's phone on 2 January 2027 at 00:00 with its data intact. The copies taken before it are in `.android-dev/phone-backup-0.9.2/` and, on the phone, `no_backup/before-0.9.2/`.
+
+Version 0.9.1 (code 11) was installed on the owner's phone on 1 January 2027 at 19:19 with its data intact. It adds the new logo, the scanned-code change, the summary-alert fix and the Personal Care category. The copies taken before it are in `.android-dev/phone-backup-0.9.1/` and, on the phone, `no_backup/before-0.9.1/`. OxygenOS refuses an install while the phone is locked. The paragraph below is about the version before it.
 
 The revised 0.9.0 (version code 10), with the Codex work below, was installed on the owner's phone on 1 January 2027 at 12:27 with its data intact. An earlier 0.9.0 had the same version code, so compare the APK's SHA-256 to tell builds apart. Builds for the phone use `~/.android/debug.keystore` through `scripts/emulator.sh build`. The database is schema 6. The copy taken before the install is in `.android-dev/phone-backup-0.9.0-revision/`, which Git ignores. The popup still has to be confirmed with a real payment.
 
@@ -39,16 +43,19 @@ The preceding Claude Code session is at `~/.claude-dato/projects/-home-arnftz-Pr
 
 **Design.** The owner picked a mix of three mock-ups: a treemap on Spending, a bubble calendar in Payments and one-tap tiles in the popup, all in one style (white, near-black ink, bright green fills, Familjen Grotesk). Do not copy Dato Khata's look. `LedgerTheme.kt` and `LedgerIcons.kt` hold the style. Bright green is a fill only; text uses `colorScheme.primary` or `ledger.income`. Category names keep their emoji in storage but are shown without it.
 
+**Logo.** On 1 January 2027 the owner chose M³ in Almendra Display, white with a green 3 on near-black, after turning down every picture idea. **Spirax** and **Romanesco** are the runners-up they asked to keep on record. All three are drawn in `design/logo/`. The app icon is `mipmap-anydpi/ic_launcher.xml`, with its lines thickened for small sizes and a one-colour version for themed icons. It has been on the phone since 0.9.1.
+
 **Backup.** `Backup.kt` writes a zip of the database and receipts to a folder the owner picks, weekly when the app opens, plus restore and CSV export. The files are not encrypted.
 
-The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
+The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. `defaultCategories` only fills a new ledger, so a new default must also be added to the owner's own list. On 1 January 2027 Personal Care (Hair Care, Skin Care, Toiletries) and Health › Supplements were added to both. Later that day the owner revised the list, on the phone and in the code: Health › Medical (was Health), Social Life › Going out, Food › Snacks & Beverages (merged), Utilities › Subscriptions, Education › Books & Supplies (was School supplies), a new Shopping (Electronics, Home), and Interest as income. Petty cash was merged into Allowance and Outsourcing removed. The copies from before are in `.android-dev/phone-backup-categories/` and `.android-dev/phone-backup-categories-2/`. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
 
 ## Balance, insights and settings (0.9.0)
 
-The owner could not see their balance, found Accounts too much like settings, and wanted budgets for any category. They chose the Home and Budgets layouts from mock-ups. They dropped the logo work: do not restart it unasked.
+The owner could not see their balance, found Accounts too much like settings, and wanted budgets for any category. They chose the Home and Budgets layouts from mock-ups.
 
 - **Money available** (`Balance.kt`): bank, cash and wallet accounts that have a starting balance. Card debt is shown separately and never lowers it. Savings and friends are listed on their own.
 - **Home B** (`HomeScreen.kt`): the amount, the month's balance line with a dotted part for bills still due (`stillDue`), then in, out and left over. Gray placeholders keep the chart visible until three days of balance history are available. With one account and no starting balance, Home asks what the bank shows.
+- **Money held for others** (`Owed.kt`, 0.9.2): an account can contain money that belongs to friends. The owner chose option B from mock-ups. The big number stays what the bank shows. One line under it gives the owner's part and the rest, naming one friend or counting several, and the chart gets a gray layer for the rest. Tapping the line lists who. It turns red when the balance no longer covers what is owed. Friends with a negative balance and card debt count; what friends owe the owner is never added. With no debt, Home looks as before. Transfers with friends read "to friends" and "from friends", because the money may be held, lent or paid back.
 - **The eye button** hides balances only, not payments (`LocalBalancesHidden`). Use `balanceText` for every balance.
 - **Insights** (`InsightsScreen.kt`) replaces the Spending tab: **Cash flow** (`CashFlow.kt`), **Spending** (`SpendingScreen.kt`, `SpendingInsights.kt`) and **Budgets** (`Budgets.kt`).
 - **Accounts** shows money only. Tapping an account opens `AccountPage.kt`. Alerts, widget, backup, export and import are in `SettingsScreen.kt`, behind the button at the top right.
@@ -74,7 +81,7 @@ Every total uses `Transaction.spent` and `received`, which take refunds into acc
 M³ reads Google Pay and Kotak811 notifications as well as SMS, because the owner finds the 811 ones faster.
 
 - `PaymentAlertListener` is a `NotificationListenerService`. It drops every package except `com.kotak811mobilebankingapp.instantsavingsupiscanandpayrecharge` and `com.google.android.apps.nbu.paisa.user` before reading any text. The owner turns on notification access; Home and Settings link to it. `PaymentInbox` is the single worker for SMS and app alerts.
-- `AppAlertParser` in `AppAlerts.kt` was written against made-up wording. No real 811 or Google Pay notification has been seen yet: check it against the first real one, with names and numbers masked. Alerts that mention an amount but cannot be read are kept in `noBackupFilesDir/unread-alerts.json` (last 20, no OTPs) and listed in Settings.
+- `AppAlertParser` in `AppAlerts.kt` was written against made-up wording. Real Kotak811 debits and credits are read correctly. No real Google Pay notification has been seen yet. Kotak811 also sends summaries: "Your December report is ready ✅ ₹… was credited & ₹… was debited from your account." was saved as income on 1 January 2027. Since 0.9.1, period words (report, summary, this month) and alerts with two different amounts, one in and one out, are never payments. Alerts that mention an amount but cannot be read are kept in `noBackupFilesDir/unread-alerts.json` (last 20, no OTPs) and listed in Settings.
 - On the owner's phone, Google Pay's "Google Pay" channel (`default`) was off, so nothing arrives from it. Very small payments may produce no alert at all.
 - One payment stays one entry. `Ledger.capture` matches an alert to one already heard from another source: same amount and direction, no conflicting account digits or 12-digit reference, within 15 minutes (3 if the names share no word). An equal reference always matches. A source reports each payment once, so equal payments stay separate. `sms_sources.payment` groups the alerts of one payment, also after its entry is deleted. Later alerts only fill in blanks and never open a second popup.
 - An app alert without account digits goes to the only bank account if it already has known digits. If the SMS then brings unknown digits, the account is cleared for review.
@@ -85,6 +92,7 @@ M³ reads Google Pay and Kotak811 notifications as well as SMS, because the owne
 - `QuickAddWidget` shows today's spending with scan and add buttons, or only the add button when small. It redraws after every ledger write and every 30 minutes. `QuickAddActivity` asks for an amount and account, saves the entry, then shows the normal `PaymentCard`.
 - Quick add entries have a source row with key `app:hand:<uuid>`. They are never matched to an earlier alert, but a later SMS or app alert can attach to them. Cash entries never match an alert, and a deleted quick add does not hide the real payment.
 - `PayActivity` opens `upi://pay` links, asks for the amount and starts Google Pay or Kotak811, which ask for the PIN. It records the payment (`app:pay:<time>`) only when the app reports success or the owner says it went through. Signed codes and fixed amounts are passed on unchanged. A checkout started by another app is handed straight to the payment app with its result forwarded.
+- **Scanned codes (0.9.1).** One real code scanned on 31 December 2026 opened in Google Pay but the owner got a VPA error. The exact message and code were not kept, so the cause is not proven. The likely one is that UPI apps are stricter with links from other apps than with codes they scan. `ScannedCode.kt` now redraws the untouched text as a QR picture and shares it with Google Pay, which has an image share screen. Kotak811 has none, so it still gets the untouched link. The owner types the amount in the payment app, and `PayActivity` closes itself when the bank's alert arrives, or asks for the amount. Links opened from other apps still work as before. **Still to be confirmed with a real payment.**
 - `ScanActivity` reads QR codes with the phone's camera and ZXing (`com.google.zxing:core`), in memory only, and opens UPI ones in `PayActivity`. Home and the widget have a scan button; the widget hides it when narrow.
 - Google Pay and Kotak811 both open from M³ on the owner's phone. Whether every shop or person can be paid this way is still unknown: some apps refuse links to personal UPI IDs.
 - Never use a plausible UPI ID in a manual test on a real phone: a made-up one can belong to somebody. Use one that cannot exist, and never start a payment app with it.
@@ -107,7 +115,7 @@ Start with an Android notification channel and direct actions. A high-importance
 
 ## Current implementation
 
-Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.9.0` (code 10), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.9.2` (code 12), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
 
 | File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
 | --- | --- |

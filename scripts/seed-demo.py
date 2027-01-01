@@ -58,6 +58,7 @@ with tempfile.TemporaryDirectory() as folder:
     cash = account("Cash", "CASH", 200_000)
     savings = account("Goa trip", "SAVINGS")
     friend = account("Demo Friend", "DEBT")
+    lenders = [account(name, "DEBT") for name in ("Demo Rahul", "Demo Meera", "Demo Kabir")]
     db.execute("INSERT INTO kotak_accounts VALUES ('1234', ?)", (bank,))
     count = 0
 
@@ -93,7 +94,7 @@ with tempfile.TemporaryDirectory() as folder:
     shops = [("DEMO CAFE", "🍜 Food", "Eating out", 80, 450), ("DEMO MART", "🍜 Food", "Groceries", 150, 1200),
              ("DEMO AUTO", "🚖 Transport", "Auto", 40, 180), ("DEMO METRO", "🚖 Transport", "Cab & Metro", 20, 60),
              ("DEMO CINEMA", "👬🏻 Social Life", "Movies", 200, 600), ("DEMO WEAR", "🧥 Apparel", "Fashion", 500, 2200),
-             ("DEMO PHARMACY", "🧘🏼 Health", "Health", 60, 500)]
+             ("DEMO PHARMACY", "🧘🏼 Health", "Medical", 60, 500)]
     day = first
     while day <= today:
         for _ in range(rng.choice([0, 1, 1, 2, 3])):
@@ -104,6 +105,9 @@ with tempfile.TemporaryDirectory() as folder:
     entry(today - dt.timedelta(days=9), 2_400, "DEMO SHOES", direction="INCOME")
     entry(today - dt.timedelta(days=6), 1_200, "DEMO DINER", "🍜 Food", "Eating out", note="Birthday dinner")
     entry(today - dt.timedelta(days=4), 600, "DEMO FRIEND", direction="TRANSFER", target=friend)
+    # Money held for friends. It is in the bank, but it is not the owner's.
+    for lender, back, rupees in zip(lenders, (16, 12, 5), (15_000, 7_500, 3_200)):
+        entry(today - dt.timedelta(days=back), rupees, "", direction="TRANSFER", source=lender, target=bank, sms=False)
     entry(today, 180, "DEMO CAFE", "🍜 Food", "Eating out")
     entry(today, 75, "DEMO NEW STALL")
     db.executemany("INSERT INTO budgets VALUES (?, ?)", [("", 25_000_00), ("🍜 Food", 7_000_00), ("🚖 Transport", 1_500_00),

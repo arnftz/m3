@@ -30,6 +30,13 @@ internal object AppAlertParser {
             """refer|pay\s+now|get\s+(?:a|an|up|rs|inr|₹))""" + """(?!\w)""",
         RegexOption.IGNORE_CASE,
     )
+    /** Totals over a period, such as Kotak811's "Your December report is ready", are not a payment. */
+    private val summary = Regex(
+        """\b(?:report|statement|summary|recap)\s+(?:is|for|of)\b|""" +
+            """\b(?:daily|weekly|monthly|quarterly|yearly|annual|spends?|spending)\s+(?:report|statement|summary|recap|insights?)\b|""" +
+            """\b(?:this|last|past)\s+(?:week|month|quarter|year)\b|\bso\s+far\b|\btotal\s+(?:spends?|spending|spent|credits?|debits?)\b""",
+        RegexOption.IGNORE_CASE,
+    )
     private val toOwner = Regex(
         """\b(?:paid|sent|transferred)\s+(?:${KotakParser.MONEY}\s+)?(?:to\s+)?(?:you|your\s+(?:a/?c|account|acct|bank|kotak\w*))\b""",
         RegexOption.IGNORE_CASE,
@@ -61,12 +68,15 @@ internal object AppAlertParser {
         val heading = tidy(title)
         val message = tidy(body)
         val text = join(heading, message)
-        if (otp.containsMatchIn(text) || rejected.containsMatchIn(text)) return null
-        val amount = money.findAll(text).firstOrNull { !isBalance(text, it.range.first) } ?: return null
+        if (otp.containsMatchIn(text) || rejected.containsMatchIn(text) || summary.containsMatchIn(text)) return null
+        val amounts = money.findAll(text).filterNot { isBalance(text, it.range.first) }.toList()
+        val amount = amounts.firstOrNull() ?: return null
         val paise = parsePaise(amount.groupValues[1]) ?: return null
 
         val credit = moneyIn.find(text)?.range?.first
         val debit = moneyOut.find(text)?.range?.first
+        // One payment can be debited here and credited there, but not with two different amounts.
+        if (credit != null && debit != null && amounts.distinctBy { parsePaise(it.groupValues[1]) }.size > 1) return null
         val direction = when {
             toOwner.containsMatchIn(text) -> Direction.INCOME
             credit != null && (debit == null || credit < debit) -> Direction.INCOME

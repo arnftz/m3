@@ -313,6 +313,7 @@ internal fun TransactionScreen(
                             onSetBalance = { account, paise -> change { ledger.checkBalance(account.id, paise) } },
                             onAccounts = { tab = Tab.ACCOUNTS },
                             onNewAccount = { startAccountEditor(null) },
+                            onOwed = { sheet = "owed" },
                             onNoAccount = { showPayments(null, Filter.NO_ACCOUNT) },
                             onCashFlow = { showInsights(InsightView.CASH_FLOW) },
                             onScan = { context.startActivity(Intent(context, ScanActivity::class.java)) },
@@ -459,6 +460,9 @@ internal fun TransactionScreen(
                     change(after = { sheet = "checkBalance" }) { ledger.save(null, details, useLearnedCategory = true) }
                 }
             }
+        }
+        "owed" -> CompositionLocalProvider(LocalBalancesHidden provides hidden) {
+            OwedSheet(snapshot, today, { sheet = null }) { sheet = null; pageAccount = it.id; page = "account" }
         }
         "accountFilter" -> LedgerSheet("Filter by account", { sheet = null }) {
             TextButton(onClick = { accountFilter = null; sheet = null }) { Text("All accounts") }

@@ -26,6 +26,7 @@ internal object LedgerIcons {
     val Apparel = icon("apparel", "M8 3 3 6l2 5 2-1v11h10V10l2 1 2-5-5-3c-1 3-7 3-8 0z")
     val Utilities = icon("utilities", "M13 2 5 14h6l-1 8 8-12h-6z")
     val Health = icon("health", "M12 20S3 14.5 3 8.5A4.5 4.5 0 0 1 12 7a4.5 4.5 0 0 1 9 1.5C21 14.5 12 20 12 20z")
+    val Care = icon("care", "M7 11h10v8a2 2 0 0 1-2 2H9a2 2 0 0 1-2-2zM10 11V7h4v4M12 7V3h4M10 15h4")
     val Gift = icon("gift", "M4 11h16v10H4zM3 7h18v4H3zM12 7v14M12 7C9 7 7 6 7 4.5S10 2 12 7c2-5 5-4 5-2.5S15 7 12 7z")
     val Education = icon("education", "M4 5c3-1 6-1 8 1 2-2 5-2 8-1v14c-3-1-6-1-8 1-2-2-5-2-8-1zM12 6v14")
     val Other = icon("other", "M5 12h.01M12 12h.01M19 12h.01", 3.4f)
@@ -66,7 +67,8 @@ internal object LedgerIcons {
         People to listOf("social", "friend", "family"),
         Apparel to listOf("apparel", "cloth", "fashion", "laundry"),
         Utilities to listOf("utilit", "recharge", "electric", "bill", "rent"),
-        Health to listOf("health", "gym", "medic", "beauty"),
+        Health to listOf("health", "gym", "medic"),
+        Care to listOf("personal care", "beauty", "groom", "toiletr", "hair", "skin"),
         Gift to listOf("gift", "bonus"),
         Education to listOf("education", "school", "book"),
         Income to listOf("salary", "allowance", "cash", "refund", "income"),

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import com.google.zxing.BarcodeFormat
@@ -509,6 +510,8 @@ class LedgerUpgradeTest : Instrumentation() {
             10_000, into, "demo.pal@invalid", "123456789002", "1234")
         check("Account update", "Balance: ₹900. ₹100 debited from your account", 10_000, out, "")
         check("Payment sent", "₹100 sent to a/c XX9999 from your a/c XX1234", 10_000, out, "", null, "1234")
+        check("Account update", "₹100 debited from your a/c XX1234 and credited to Demo Pal. Avl bal ₹900", 10_000, out, "Demo Pal", null, "1234")
+        check("Payment sent", "₹100 paid to Demo Cafe. Not you? Report it in the app", 10_000, out, "Demo Cafe")
         check("Transfer", "Demo Pal transferred ₹100 to your account", 10_000, into, "Demo Pal")
         for ((title, body) in listOf(
             "Payment failed" to "₹45 to Demo Cafe failed",
@@ -520,6 +523,11 @@ class LedgerUpgradeTest : Instrumentation() {
             "Autopay" to "₹99 will be debited from your account for Demo Music",
             "Use 123456 to log in" to "Never share your OTP. ₹45 paid to Demo Cafe",
             "New feature" to "You can now pay from the app",
+            // The first is real, with other amounts. It was once saved as income.
+            "Your December report is ready ✅" to "₹50,000 was credited & ₹40,000 was debited from your account.",
+            "December wrap" to "₹50,000 was credited & ₹40,000 was debited from your account.",
+            "Your monthly summary" to "₹40,000 spent from your account",
+            "Spending" to "You spent ₹4,000 from your account this month",
         )) check(AppAlertParser.parse(title, body) == null) { title }
         check(AppAlertParser.mentionsMoney("Payment failed", "₹45 to Demo Cafe failed"))
         check(!AppAlertParser.mentionsMoney("Code", "123456 is the OTP for ₹45"))
@@ -736,6 +744,26 @@ class LedgerUpgradeTest : Instrumentation() {
         }
         check(QrReader.read(ByteArray(width * height * 3 / 2) { 90 }, width, height) == null)
         check(QrReader.read(ByteArray(10), width, height) == null)
+
+        // Google Pay must be able to read back exactly the text that was scanned, signature and all.
+        for (text in listOf(link, "upi://pay?pa=demo@invalid&pn=Demo Cafe&am=&sign=abc%2B/1==", "upi://pay?pa=demo@invalid&pn=डेमो")) {
+            val shared = ScannedCode.share(targetContext, text, "com.example.pay")
+            check(shared.`package` == "com.example.pay" && shared.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION != 0)
+            val uri = checkNotNull(shared.clipData).getItemAt(0).uri
+            val picture = targetContext.contentResolver.openInputStream(uri)!!.use(BitmapFactory::decodeStream)
+            val grey = ByteArray(picture.width * picture.height) {
+                (picture.getPixel(it % picture.width, it / picture.width) and 0xFF).toByte()
+            }
+            check(QrReader.read(grey, picture.width, picture.height) == text) { text }
+        }
+        ScannedCode.forget(targetContext)
+        check(!File(targetContext.cacheDir, "codes/code.png").exists())
+
+        fun heard(key: String, direction: Direction = Direction.EXPENSE) = Transaction(1,
+            EntryDetails(2_700, direction, "Demo Cafe", Category(), 100), listOf(SmsSource(key, null, null, direction, 100, 2_700)), emptyList())
+        check(heard("kotak:EXPENSE:1").isAlertSince(90, null) && heard("app:811:id:a:1").isAlertSince(90, 2_700))
+        check(!heard("kotak:EXPENSE:1").isAlertSince(110, null) && !heard("kotak:EXPENSE:1").isAlertSince(90, 2_800))
+        check(!heard("app:hand:a").isAlertSince(90, null) && !heard("kotak:INCOME:1", Direction.INCOME).isAlertSince(90, null))
     }
 
     private fun exerciseBackup(context: Context, name: String) {
