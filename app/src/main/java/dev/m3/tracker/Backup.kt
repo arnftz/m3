@@ -120,7 +120,8 @@ internal object Backup {
                     (if (version >= 2) listOf("accounts", "sms_sources", "kotak_accounts", "receipts") else emptyList()) +
                     (if (version >= 3) listOf("category_options") else emptyList()) +
                     (if (version >= 4) listOf("payee_accounts") else emptyList()) +
-                    (if (version >= 6) listOf("balance_checks", "budgets", "recurring") else emptyList())
+                    (if (version >= 6) listOf("balance_checks", "budgets", "recurring") else emptyList()) +
+                    (if (version >= 7) listOf("outings") else emptyList())
                 require(tables.containsAll(needed)) { "This isn’t an M³ backup." }
             }
             // Upgrading and loading the copy proves the app can read it before anything is replaced.
@@ -230,6 +231,7 @@ internal object Backup {
 
     fun csv(snapshot: LedgerSnapshot): String {
         val accounts = snapshot.accounts.associate { it.id to it.name }
+        val outings = snapshot.outings.associate { it.id to it.name }
         val time = DateTimeFormatter.ofPattern("HH:mm")
         fun cell(value: String): String {
             // A spreadsheet runs a cell that starts like a formula, and payee names come from outside.
@@ -238,7 +240,7 @@ internal object Backup {
             return "\"" + (if (formula) "'$value" else value).replace("\"", "\"\"") + "\""
         }
         val header = listOf("date", "time", "type", "amount", "payee", "note", "description", "category",
-            "subcategory", "account", "to account", "tags", "reference", "refund for")
+            "subcategory", "account", "to account", "tags", "reference", "refund for", "group")
         val entries = snapshot.transactions.associateBy { it.id }
         val rows = snapshot.transactions.sortedBy { it.details.time }.map { entry ->
             val details = entry.details
@@ -250,6 +252,7 @@ internal object Backup {
                 accounts[details.destinationId].orEmpty(), details.tags.joinToString(", "),
                 entry.alerts.mapNotNull { it.reference }.distinct().joinToString(" "),
                 entries[entry.refundOf]?.details?.let { "${it.party.ifBlank { it.title }}, ${localDate(it.time)}" }.orEmpty(),
+                outings[entry.outing].orEmpty(),
             )
         }
         return "\uFEFF" + (listOf(header) + rows).joinToString("") { row -> row.joinToString(",", postfix = "\r\n", transform = ::cell) }

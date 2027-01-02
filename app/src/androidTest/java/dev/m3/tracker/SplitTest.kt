@@ -53,9 +53,43 @@ private fun laterAlert(ledger: Ledger) {
 internal fun exerciseSplits(context: Context, name: String) {
     check(equalShares(100_001, 3) == listOf(33_335L, 33_333L, 33_333L))
     check(splitRemainder(1_000, listOf("4", "", "99")) == 600L && splitRemainder(1_000, listOf("11", "")) == -100L)
+    exerciseLines(context, name)
     exerciseSplitTotals(context, name)
     exerciseSplitGuards(context, name)
     delete(context, name)
+}
+
+/** In lists, friends' parts go on the bill's row, and money from a friend reads as coming in. */
+private fun exerciseLines(context: Context, name: String) = splitLedger(context, name) { ledger, bank, id ->
+    ledger.split(id, listOf(SplitPart(40_001, food), SplitPart(30_000, friend = "Ravi"), SplitPart(30_000, friend = "Ritu")))
+    val ravi = ledger.named("Ravi").id
+    val back = ledger.save(null, EntryDetails(30_000, Direction.TRANSFER, "RAVI", Category(), splitTime + SPLIT_MINUTE, ravi, bank))
+    val accounts = ledger.snapshot.value.accounts
+    val lines = paymentLines(ledger.entries)
+    check(lines.map { it.entry.id } == listOf(back, id) && lines.sumOf { it.entry.spent } == 40_001L)
+    check(lines.last().forFriends.size == 2 && !lines.last().otherParts)
+    check(lineDetail(lines.last(), accounts) == "${inr(60_000)} for 2 friends")
+    check(lineDetail(lines.first(), accounts) == "From Ravi" && checkNotNull(sideMove(lines.first().entry.details, accounts)).incoming)
+
+    // Without the bill in the list, each part is a row of its own.
+    val parts = ledger.entries.filter { it.splitOf == id }
+    check(paymentLines(parts).map { it.entry } == parts)
+    check(parts.map { lineDetail(PaymentLine(it), accounts) }.toSet() == setOf("To Ravi", "To Ritu"))
+
+    // Parts in the owner's other categories stay rows, and one friend is named.
+    ledger.split(id, listOf(SplitPart(1, food), SplitPart(40_000, home), SplitPart(60_000, friend = "Ravi")))
+    val mixed = paymentLines(ledger.entries)
+    check(mixed.size == 3 && mixed.single { it.entry.id == id }.let { it.otherParts && it.forFriends.size == 1 })
+    check(lineDetail(mixed.single { it.entry.id == id }, accounts) == "${inr(60_000)} for Ravi")
+
+    // A move between the owner's own accounts is neither in nor out.
+    ledger.saveAccount(null, "Cash", AccountType.CASH, null, null)
+    val own = EntryDetails(5, Direction.TRANSFER, "", Category(), splitTime, bank, ledger.named("Cash").id)
+    check(sideMove(own, ledger.snapshot.value.accounts) == null)
+
+    val names = listOf("Ravi", "Ritu", "Kabir", "Demo Friend")
+    check(names.map { initials(it, names) } == listOf("Ra", "Ri", "K", "DF"))
+    check(initials("ravi", listOf("Ravi")) == "R" && initials("😀x", emptyList()) == "😀")
 }
 
 private fun exerciseSplitTotals(context: Context, name: String) = splitLedger(context, name) { ledger, _, id ->

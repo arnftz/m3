@@ -32,6 +32,10 @@ internal object LedgerIcons {
     val Other = icon("other", "M5 12h.01M12 12h.01M19 12h.01", 3.4f)
     val Income = icon("income", "M12 4v13M6 11l6 6 6-6M5 21h14")
     val Transfer = icon("transfer", "M4 8h15M15 4l4 4-4 4M20 16H5M9 12l-4 4 4 4")
+    /** Arrows small enough to sit on the corner of another mark. */
+    val In = icon("in", "M18 6 6 18M6 8v10h10", 3.4f)
+    val Out = icon("out", "M6 18 18 6M8 6h10v10", 3.4f)
+    val Group = icon("group", "M4 4h16v6H4zM4 14h7v6H4zM15 14h5v6h-5z")
     val Savings = icon("savings", "M5 9h14v11H5zM8 9V7a4 4 0 0 1 8 0v2M12 13v3")
     val Home = icon("home", "M4 11l8-7 8 7v9h-5v-6H9v6H4z")
     val Payments = icon("payments", "M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01")

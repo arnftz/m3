@@ -107,7 +107,7 @@ internal fun RefundSheet(income: Transaction, snapshot: LedgerSnapshot, onDismis
         for (entry in found) {
             val detail = listOf(shortDate(entry), categoryText(entry.details.category))
                 .filter(String::isNotBlank).joinToString(", ")
-            PaymentRow(entry, snapshot.accounts, { onPick(entry.id) }, detail)
+            PaymentRow(PaymentLine(entry), snapshot.accounts, { onPick(entry.id) }, detail)
         }
     }
 }

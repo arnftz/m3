@@ -70,10 +70,10 @@ internal fun AccountPage(
     val balance = account.trackedBalance(snapshot.transactions, today).toPaise()
     val result = if (account.archived) null else latestCheck(account, snapshot.checks, snapshot.transactions)
     val flow = accountFlow(snapshot, account, month, today)
-    val own = snapshot.transactions
+    val own = paymentLines(snapshot.transactions
         .filter { it.details.accountId == account.id || it.details.destinationId == account.id }
-        .sortedByDescending { it.details.time }
-    val thisMonth = own.count { YearMonth.from(localDate(it.details.time)) == month }
+        .sortedByDescending { it.details.time })
+    val thisMonth = own.count { YearMonth.from(localDate(it.entry.details.time)) == month }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 24.dp)) {
         item(key = "top") {
@@ -140,15 +140,11 @@ internal fun AccountPage(
                 if (own.isEmpty()) EmptyNote("No payments yet.")
             }
         }
-        items(own.take(4), key = { it.id }) { entry ->
-            val details = entry.details
-            val what = when {
-                details.direction == Direction.TRANSFER -> listOf(details.accountId, details.destinationId)
-                    .joinToString(" to ") { id -> snapshot.accounts.firstOrNull { it.id == id }?.name ?: "Unassigned" }
-                entry.refundOf != null -> "Refund"
-                else -> categoryText(details.category).ifBlank { "Needs a category" }
-            }
-            PaymentRow(entry, snapshot.accounts, { onOpen(entry) }, "${dayLabel(localDate(details.time), today)}, $what")
+        items(own.take(4), key = { it.entry.id }) { line ->
+            val details = line.entry.details
+            val what = sideMove(details, snapshot.accounts)?.text?.replaceFirstChar(Char::lowercase)
+                ?: lineDetail(line, snapshot.accounts).ifBlank { "Needs a category" }
+            PaymentRow(line, snapshot.accounts, { onOpen(line.entry) }, "${dayLabel(localDate(details.time), today)}, $what")
         }
     }
 }

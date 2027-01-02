@@ -82,6 +82,7 @@ with tempfile.TemporaryDirectory() as folder:
         if category:
             db.execute("INSERT OR REPLACE INTO categories (party, direction, category, subcategory) VALUES (?, ?, ?, ?)",
                        (party.lower(), direction, category, sub))
+        return row
 
     month = first
     while month <= today:
@@ -92,7 +93,7 @@ with tempfile.TemporaryDirectory() as folder:
         entry(month.replace(day=28), 1_200, "DEMO GYM", "🧘🏼 Health", "Gym Trainer")
         month = (month + dt.timedelta(days=32)).replace(day=1)
     shops = [("DEMO CAFE", "🍜 Food", "Eating out", 80, 450), ("DEMO MART", "🍜 Food", "Groceries", 150, 1200),
-             ("DEMO AUTO", "🚖 Transport", "Auto", 40, 180), ("DEMO METRO", "🚖 Transport", "Cab & Metro", 20, 60),
+             ("DEMO AUTO", "🚖 Transport", "Cab/Auto/Bike", 40, 180), ("DEMO METRO", "🚖 Transport", "Metro", 20, 60),
              ("DEMO CINEMA", "👬🏻 Social Life", "Movies", 200, 600), ("DEMO WEAR", "🧥 Apparel", "Fashion", 500, 2200),
              ("DEMO PHARMACY", "🧘🏼 Health", "Medical", 60, 500)]
     day = first
@@ -108,6 +109,14 @@ with tempfile.TemporaryDirectory() as folder:
     # Money held for friends. It is in the bank, but it is not the owner's.
     for lender, back, rupees in zip(lenders, (16, 12, 5), (15_000, 7_500, 3_200)):
         entry(today - dt.timedelta(days=back), rupees, "", direction="TRANSFER", source=lender, target=bank, sms=False)
+    # A bill split with friends. Two have paid their part back, one of them only some of it.
+    bill = entry(today, 650, "DEMO BISTRO", "🍜 Food", "Eating out", note="Demo outing")
+    for name, paid in (("Ravi", 800), ("Ritu", 500), ("Kabir", 0)):
+        person = account(name, "DEBT")
+        part = entry(today, 800, "DEMO BISTRO", direction="TRANSFER", target=person, sms=False)
+        db.execute("UPDATE entries SET split_of = ?, time = (SELECT time FROM entries WHERE id = ?) WHERE id = ?", (bill, bill, part))
+        if paid:
+            entry(today, paid, f"DEMO {name.upper()}", direction="TRANSFER", source=person, target=bank, note=f"{name.lower()} share")
     entry(today, 180, "DEMO CAFE", "🍜 Food", "Eating out")
     entry(today, 75, "DEMO NEW STALL")
     db.executemany("INSERT INTO budgets VALUES (?, ?)", [("", 25_000_00), ("🍜 Food", 7_000_00), ("🚖 Transport", 1_500_00),

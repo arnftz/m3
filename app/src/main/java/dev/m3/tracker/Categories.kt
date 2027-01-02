@@ -12,8 +12,8 @@ private fun group(name: String, vararg subcategories: String): List<Category> =
 internal val defaultCategories: Map<Direction, List<Category>> = mapOf(
     Direction.EXPENSE to listOf(
         group("🍜 Food", "Eating out", "Groceries", "Mess", "Snacks & Beverages"),
-        group("👬🏻 Social Life", "Alc n Cigs", "Games", "Movies", "Going out"),
-        group("🚖 Transport", "Auto", "Cab & Metro", "Petrol", "Rental"),
+        group("👬🏻 Social Life", "Drinks", "Cigarettes", "Movies", "Games"),
+        group("🚖 Transport", "Cab/Auto/Bike", "Metro", "Bus", "Petrol", "Rental"),
         group("🎁 Gift"),
         group("🧘🏼 Health", "Gym Trainer", "Medical", "Supplements"),
         group("🧴 Personal Care", "Hair Care", "Skin Care", "Toiletries"),

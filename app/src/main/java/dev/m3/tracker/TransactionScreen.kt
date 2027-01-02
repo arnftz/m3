@@ -86,6 +86,10 @@ internal fun TransactionScreen(
     // Full pages opened from a tab.
     var page by rememberSaveable { mutableStateOf<String?>(null) }
     var pageAccount by rememberSaveable { mutableStateOf<Long?>(null) }
+    var pageOuting by rememberSaveable { mutableStateOf<Long?>(null) }
+    // A friend opened from an outing goes back to it.
+    var behind by rememberSaveable { mutableStateOf<String?>(null) }
+    var groupFrom by rememberSaveable { mutableStateOf<Long?>(null) }
     var budgetCategory by rememberSaveable { mutableStateOf<String?>(null) }
     var insightView by rememberSaveable { mutableStateOf(InsightView.CASH_FLOW) }
     val display = remember(context) { context.getSharedPreferences("display", Context.MODE_PRIVATE) }
@@ -203,12 +207,14 @@ internal fun TransactionScreen(
         accountFilter = account
         calendar = false
         page = null
+        behind = null
         tab = Tab.PAYMENTS
     }
     fun showInsights(view: InsightView) {
         pickedMonth = null
         insightView = view
         page = null
+        behind = null
         tab = Tab.SPENDING
     }
     LaunchedEffect(openBudgets) {
@@ -267,8 +273,31 @@ internal fun TransactionScreen(
         RecurringReminder.schedule(context.applicationContext)
     }
 
-    BackHandler(page != null || tab != Tab.HOME) { if (page != null) page = null else tab = Tab.HOME }
+    fun closePage() {
+        page = behind
+        behind = null
+    }
     val tabStates = rememberSaveableStateHolder()
+    val openOuting = { id: Long ->
+        sheet = null
+        // Opens at the top, where the total is. Coming back from a friend keeps its place.
+        tabStates.removeState("outing:$id")
+        pageOuting = id
+        behind = null
+        page = "outing"
+    }
+    /** Starts a new group from [entry], or changes the open one when it is null. */
+    fun pickForOuting(entry: Transaction?) {
+        sheet = null
+        groupFrom = entry?.id
+        behind = if (entry == null) "outing" else null
+        page = "group"
+    }
+    BackHandler(page != null || tab != Tab.HOME) { if (page != null) closePage() else tab = Tab.HOME }
+    // A group ends with its last payment.
+    LaunchedEffect(page, snapshot) {
+        if (page == "outing" && snapshot.loaded && snapshot.outings.none { it.id == pageOuting }) closePage()
+    }
     val importHistory = { pickImport.launch(arrayOf("application/json", "application/octet-stream", "text/plain")) }
     val showMessage = { message: String -> scope.launch { snackbar.showSnackbar(message) }; Unit }
 
@@ -277,18 +306,29 @@ internal fun TransactionScreen(
             containerColor = MaterialTheme.colorScheme.background,
             snackbarHost = { SnackbarHost(snackbar) },
             bottomBar = {
-                if (page != "settings" && page != "budget") {
-                    BottomBar(tab, onTab = { page = null; tab = it }, onAdd = { sheet = "add" })
+                if (page != "settings" && page != "budget" && page != "group") {
+                    BottomBar(tab, onTab = { page = null; behind = null; tab = it }, onAdd = { sheet = "add" })
                 }
             },
         ) { padding ->
             Box(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
-                val shown: Any = if (page == "account") "account:$pageAccount" else page ?: tab
+                val shown: Any = when (page) {
+                    "account" -> "account:$pageAccount"
+                    "outing" -> "outing:$pageOuting"
+                    else -> page ?: tab
+                }
                 if (page == "budget") {
                     BudgetEditor(
                         snapshot, today, budgetCategory, onEdit = ::editBudget, onBack = { page = null },
                         onSave = ::saveBudget, onRemove = ::removeBudget,
                     )
+                } else if (page == "group") {
+                    // Waits for the ledger after a restart, so the ticks start from real payments.
+                    val outing = snapshot.outings.firstOrNull { it.id == pageOuting }.takeIf { groupFrom == null }
+                    if (snapshot.loaded) OutingPicker(snapshot, today, outing, groupFrom, onClose = ::closePage) { name, entries ->
+                        var saved = 0L
+                        change(after = { openOuting(saved) }) { saved = ledger.saveOuting(outing?.id, name, entries) }
+                    }
                 } else tabStates.SaveableStateProvider(shown) {
                     if (page == "settings") SettingsScreen(
                         ledger, smsEnabled, canPopUp, onBack = { page = null },
@@ -302,8 +342,12 @@ internal fun TransactionScreen(
                                 Uri.fromParts("package", context.packageName, null)))
                         },
                         onImport = importHistory, onMessage = showMessage,
+                    ) else if (page == "outing") OutingPage(
+                        snapshot, pageOuting, onBack = ::closePage, onEdit = { pickForOuting(null) },
+                        onUngroup = { change(after = ::closePage) { ledger.removeOuting(it.id) } }, onOpen = open,
+                        onFriend = { pageAccount = it.id; behind = "outing"; page = "account" },
                     ) else if (page == "account") AccountPage(
-                        snapshot, pageAccount, today, onBack = { page = null },
+                        snapshot, pageAccount, today, onBack = ::closePage,
                         onEdit = { startAccountEditor(null, it.id) }, onCheck = { startCheck(it.id) },
                         // The count shown is this month's, so the list opens on this month.
                         onSeeAll = { pickedMonth = null; showPayments(it.id, Filter.ALL) }, onOpen = open,
@@ -318,7 +362,7 @@ internal fun TransactionScreen(
                             onCashFlow = { showInsights(InsightView.CASH_FLOW) },
                             onScan = { context.startActivity(Intent(context, ScanActivity::class.java)) },
                             onSearch = { showPayments(null, Filter.ALL); focusSearch = true },
-                            onSort = ::sort, onOpen = open,
+                            onSort = ::sort, onOpen = open, onOuting = openOuting, onGroup = ::pickForOuting,
                             onAllPayments = { chosen -> onMonth(chosen); showPayments(null, Filter.ALL) },
                             onBudgets = { showInsights(InsightView.BUDGETS) },
                             onRecurring = { sheet = "recurring" },
@@ -332,6 +376,7 @@ internal fun TransactionScreen(
                             onSearch = { search = it }, onFilter = { filter = it },
                             onAccountFilter = { sheet = "accountFilter" }, onCalendar = { calendar = it },
                             onSearchFocused = { focusSearch = false }, onOpen = open,
+                            onOuting = openOuting, onGroup = ::pickForOuting,
                         )
                         Tab.SPENDING -> InsightsScreen(
                             snapshot, month, today, insightView, onView = { insightView = it }, onMonth = onMonth,
@@ -374,6 +419,8 @@ internal fun TransactionScreen(
                 onViewReceipt = { previewId = it.id; sheet = "preview" },
                 onRemoveReceipt = { removingReceiptId = it.id; sheet = null },
                 onDelete = { deletingId = entry.id; sheet = null },
+                outing = snapshot.outings.firstOrNull { it.id == entry.outing }?.name,
+                onOuting = { if (entry.outing == null) pickForOuting(entry) else openOuting(entry.outing) },
                 repeats = repeatsLabel(entry, snapshot.recurring),
                 onRepeats = { sheet = "repeats" },
                 refund = {
@@ -462,7 +509,7 @@ internal fun TransactionScreen(
             }
         }
         "owed" -> CompositionLocalProvider(LocalBalancesHidden provides hidden) {
-            OwedSheet(snapshot, today, { sheet = null }) { sheet = null; pageAccount = it.id; page = "account" }
+            OwedSheet(snapshot, today, { sheet = null }) { sheet = null; behind = null; pageAccount = it.id; page = "account" }
         }
         "accountFilter" -> LedgerSheet("Filter by account", { sheet = null }) {
             TextButton(onClick = { accountFilter = null; sheet = null }) { Text("All accounts") }

@@ -52,6 +52,7 @@ class LedgerUpgradeTest : Instrumentation() {
             exerciseRecurring(targetContext, name)
             exerciseRefundLinks(targetContext, name)
             exerciseSplits(targetContext, name)
+            exerciseOutings(targetContext, name)
             exerciseCombined(targetContext, name)
             exerciseBalance()
             exerciseFlow()
@@ -63,7 +64,7 @@ class LedgerUpgradeTest : Instrumentation() {
         val report = result.fold(
             {
                 "Ledger migration, capture, account rules, transfers, cash flow, receipts, messages, popup, import, " +
-                    "friends and savings, undo, app notifications, quick add, pay links, scanner, refunds, schema 6, balance checks, savings goals, trends, budgets, repeating payments, refund links, split payments, balances, month flow, insights and backup passed.\n"
+                    "friends and savings, undo, app notifications, quick add, pay links, scanner, refunds, schema 7, balance checks, savings goals, trends, budgets, repeating payments, refund links, split payments, outings, balances, month flow, insights and backup passed.\n"
             },
             { it.stackTraceToString() },
         )

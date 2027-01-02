@@ -74,6 +74,8 @@ internal fun PaymentsScreen(
     onCalendar: (Boolean) -> Unit,
     onSearchFocused: () -> Unit,
     onOpen: (Transaction) -> Unit,
+    onOuting: (Long) -> Unit,
+    onGroup: (Transaction) -> Unit,
 ) {
     val focus = remember { FocusRequester() }
     val listState = rememberLazyListState()
@@ -102,6 +104,10 @@ internal fun PaymentsScreen(
         }
     }
     val byDay = remember(shown) { shown.groupBy { localDate(it.details.time) } }
+    // A search, a filter or one day of the calendar shows the payments themselves, so what matches is always visible.
+    val whole = filter == Filter.ALL && accountFilter == null && !everyMonth && !showCalendar
+    val lines = remember(shown, whole) { if (whole) listLines(shown, snapshot) else paymentLines(shown) }
+    val linesByDay = remember(lines) { lines.groupBy { localDate(it.time) } }
     var picked by rememberSaveable(month.toString()) { mutableStateOf<Int?>(null) }
     val day = picked ?: if (month == YearMonth.from(today)) today.dayOfMonth
         else byDay.keys.maxOfOrNull { it.dayOfMonth } ?: 1
@@ -111,7 +117,7 @@ internal fun PaymentsScreen(
             Column {
                 if (everyMonth) Text(
                     (if (query.isEmpty()) "Showing all months, " else "Searching all months, ") +
-                        if (shown.size == 1) "1 payment" else "${shown.size} payments",
+                        paymentCount(lines.size),
                     Modifier.padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium,
                 ) else MonthSwitcher(month, today, onMonth)
                 OutlinedTextField(
@@ -162,7 +168,7 @@ internal fun PaymentsScreen(
                 }
                 if (entries.isEmpty()) EmptyNote("No payments on this day.")
             }
-            items(entries, key = { it.id }) { PaymentRow(it, snapshot.accounts, { onOpen(it) }) }
+            items(linesByDay[date].orEmpty(), key = { it.key }) { ListRow(it, snapshot.accounts, onOpen, onOuting, onGroup) }
         } else {
             if (shown.isEmpty()) item(key = "empty") {
                 EmptyNote(when {
@@ -173,9 +179,9 @@ internal fun PaymentsScreen(
                     else -> "No payments in ${monthName(month, today)}. Tap the add button to record one."
                 })
             }
-            byDay.forEach { (date, entries) ->
-                item(key = date.toString()) { DayHeading(dayLabel(date, today), expenseTotal(entries)) }
-                items(entries, key = { it.id }) { PaymentRow(it, snapshot.accounts, { onOpen(it) }) }
+            for (date in linesByDay.keys) {
+                item(key = date.toString()) { DayHeading(dayLabel(date, today), expenseTotal(byDay[date].orEmpty())) }
+                items(linesByDay[date].orEmpty(), key = { it.key }) { ListRow(it, snapshot.accounts, onOpen, onOuting, onGroup) }
             }
         }
     }

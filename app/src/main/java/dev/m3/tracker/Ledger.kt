@@ -57,6 +57,7 @@ internal class Ledger private constructor(
         upgradeToPayees(db)
         upgradeToSources(db)
         upgradeToPlans(db)
+        upgradeToOutings(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -65,6 +66,14 @@ internal class Ledger private constructor(
         if (oldVersion < 4) upgradeToPayees(db)
         if (oldVersion < 5) upgradeToSources(db)
         if (oldVersion < 6) upgradeToPlans(db)
+        if (oldVersion < 7) upgradeToOutings(db)
+    }
+
+    /** Only the first part of a split payment carries `outing_id`, so the others can be written again freely. */
+    private fun upgradeToOutings(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE outings (id INTEGER PRIMARY KEY, name TEXT NOT NULL)")
+        db.execSQL("ALTER TABLE entries ADD COLUMN outing_id INTEGER REFERENCES outings(id) ON DELETE SET NULL")
+        db.execSQL("CREATE INDEX entry_outing_id ON entries(outing_id)")
     }
 
     /** Everything splits, refunds, goals, balance checks, budgets and repeats need, so one upgrade covers them all. */
@@ -190,7 +199,7 @@ internal class Ledger private constructor(
         }.groupBy({ it.first }, { it.second })
         val entries = db.queryRows(
             """SELECT id, paise, direction, party, category, time, account_id, destination_id,
-                subcategory, notes, tags, note, split_of, refund_of FROM entries ORDER BY time DESC, id DESC""",
+                subcategory, notes, tags, note, split_of, refund_of, outing_id FROM entries ORDER BY time DESC, id DESC""",
         ) {
             val id = getLong(0)
             val tags = JSONArray(getString(10))
@@ -198,7 +207,11 @@ internal class Ledger private constructor(
                 getLong(1), Direction.valueOf(getString(2)), getString(3), Category(getString(4), getString(8)),
                 getLong(5), nullableLong(6), nullableLong(7), getString(9), List(tags.length(), tags::getString), getString(11),
             )
-            Transaction(id, details, alerts[id].orEmpty(), receipts[id].orEmpty(), nullableLong(12), nullableLong(13))
+            Transaction(id, details, alerts[id].orEmpty(), receipts[id].orEmpty(), nullableLong(12), nullableLong(13),
+                outing = nullableLong(14))
+        }.let { all ->
+            val outings = all.associate { it.id to it.outing }
+            all.map { if (it.splitOf == null) it else it.copy(outing = outings[it.splitOf]) }
         }
         val options = db.queryRows("SELECT direction, name, subcategory FROM category_options ORDER BY id") {
             Direction.valueOf(getString(0)) to Category(getString(1), getString(2))
@@ -212,8 +225,9 @@ internal class Ledger private constructor(
             RecurringRule(getLong(0), getString(1), getString(2), getLong(3), Every.valueOf(getString(4)),
                 LocalDate.parse(getString(5)), getInt(6) != 0)
         }
+        val outings = db.queryRows("SELECT id, name FROM outings ORDER BY id") { Outing(getLong(0), getString(1)) }
         mutableSnapshot.value =
-            LedgerSnapshot(applyRefunds(entries), accounts, options, payees, checks, budgets, recurring,
+            LedgerSnapshot(applyRefunds(entries), accounts, options, payees, checks, budgets, recurring, outings,
                 loaded = true)
         loaded = true
     }
@@ -746,8 +760,39 @@ internal class Ledger private constructor(
             val oldParent = arrayOf(matching.id.toString())
             db.update("sms_sources", newParent, "entry_id = ?", oldParent)
             db.update("receipts", newParent, "entry_id = ?", oldParent)
+            if (main.outing == null && matching.outing != null) {
+                db.update("entries", contentValuesOf("outing_id" to matching.outing), "id = ?", arrayOf(id.toString()))
+            }
             db.delete("entries", "id = ?", oldParent)
+            dropEmptyOutings(db)
         }
+    }
+
+    /** Groups exactly these payments under [name]; any part of a split stands for the whole payment. */
+    @Synchronized
+    fun saveOuting(id: Long?, name: String, entries: Set<Long>): Long = write { db ->
+        require(name.isNotBlank()) { "Enter a name." }
+        require(entries.isNotEmpty()) { "Choose at least one payment." }
+        val members = entries.map { requireEntry(it).let { entry -> entry.splitOf ?: entry.id } }.toSet()
+        val values = contentValuesOf("name" to name.trim())
+        val outing = if (id == null) db.insertOrThrow("outings", null, values) else {
+            check(db.update("outings", values, "id = ?", arrayOf(id.toString())) == 1)
+            id
+        }
+        db.update("entries", contentValuesOf("outing_id" to null), "outing_id = ?", arrayOf(outing.toString()))
+        for (member in members) {
+            db.update("entries", contentValuesOf("outing_id" to outing), "id = ?", arrayOf(member.toString()))
+        }
+        dropEmptyOutings(db)
+        outing
+    }
+
+    /** The payments stay. */
+    @Synchronized
+    fun removeOuting(id: Long) = write { db -> db.delete("outings", "id = ?", arrayOf(id.toString())) }
+
+    private fun dropEmptyOutings(db: SQLiteDatabase) {
+        db.execSQL("DELETE FROM outings WHERE id NOT IN (SELECT outing_id FROM entries WHERE outing_id IS NOT NULL)")
     }
 
     /** The account with this name, created as a bank account if there is none. */
@@ -882,6 +927,7 @@ internal class Ledger private constructor(
         // Deleting any part deletes the whole payment: the first part cascades to the rest.
         val group = splitGroup(entry, snapshot.value.transactions).ifEmpty { listOf(entry) }
         db.delete("entries", "id = ?", arrayOf(group.first().id.toString()))
+        dropEmptyOutings(db)
         group.flatMap { it.receipts }
     }
 
@@ -1039,7 +1085,7 @@ internal class Ledger private constructor(
     )
 
     companion object {
-        const val SCHEMA = 6
+        const val SCHEMA = 7
         private const val REPEAT_MILLIS = 2 * 60 * 1000L
         private const val MATCH_MILLIS = 15 * 60 * 1000L
         private const val OTHER_NAME_MILLIS = 3 * 60 * 1000L

@@ -64,6 +64,8 @@ internal fun HomeScreen(
     onSearch: () -> Unit,
     onSort: () -> Unit,
     onOpen: (Transaction) -> Unit,
+    onOuting: (Long) -> Unit,
+    onGroup: (Transaction) -> Unit,
     onAllPayments: (YearMonth) -> Unit,
     onBudgets: () -> Unit,
     onRecurring: () -> Unit,
@@ -78,7 +80,8 @@ internal fun HomeScreen(
     val month = if (hasBalance) current else setupMonth?.let(YearMonth::parse)?.coerceAtMost(current) ?: current
     val flow = remember(snapshot, month) { monthFlow(snapshot, month) }
     val entries = remember(transactions, month) { transactions.filter { YearMonth.from(localDate(it.details.time)) == month } }
-    val recent = remember(entries) { entries.take(RECENT).groupBy { localDate(it.details.time) } }
+    val lines = remember(entries, snapshot) { listLines(entries, snapshot) }
+    val recent = remember(lines) { lines.take(RECENT).groupBy { localDate(it.time) } }
     val dayTotals = remember(entries) {
         entries.groupBy { localDate(it.details.time) }.mapValues { (_, day) -> expenseTotal(day) }
     }
@@ -125,10 +128,10 @@ internal fun HomeScreen(
         }
         recent.forEach { (date, dayEntries) ->
             item(key = date.toString()) { DayHeading(dayLabel(date, today), dayTotals[date] ?: 0) }
-            items(dayEntries, key = { it.id }) { PaymentRow(it, snapshot.accounts, { onOpen(it) }) }
+            items(dayEntries, key = { it.key }) { ListRow(it, snapshot.accounts, onOpen, onOuting, onGroup) }
         }
-        if (entries.size > RECENT) item(key = "all") {
-            TextButton(onClick = { onAllPayments(month) }, Modifier.fillMaxWidth()) { Text("See all ${entries.size} payments") }
+        if (lines.size > RECENT) item(key = "all") {
+            TextButton(onClick = { onAllPayments(month) }, Modifier.fillMaxWidth()) { Text("See all ${lines.size} payments") }
         }
         if (snapshot.loaded && !hasBalance) item(key = "setupChart") {
             Column {

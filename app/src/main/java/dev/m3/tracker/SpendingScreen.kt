@@ -199,7 +199,7 @@ internal fun SpendingContent(
                     items(if (seeAll) entries else entries.take(SHOWN), key = { it.id }) { entry ->
                         val date = dayLabel(localDate(entry.details.time), today)
                         val subcategory = categoryLabel(entry.details.category.subcategory)
-                        PaymentRow(entry, snapshot.accounts, { onOpen(entry) },
+                        PaymentRow(PaymentLine(entry), snapshot.accounts, { onOpen(entry) },
                             if (subcategory.isBlank()) date else "$date, $subcategory")
                     }
                     if (!seeAll && entries.size > SHOWN) item(key = "seeAll") {

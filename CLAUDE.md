@@ -6,7 +6,13 @@ M³ is a personal Android money tracker for India. The everyday workflow should 
 
 When the owner says “tag a payment,” the immediate request is to choose its **expense category**, optionally including a subcategory. Free-form tags in the detailed editor are a separate optional field. The owner asked for a pop-up notification or small overlay so this can happen without opening the main app.
 
-## Status (2 January 2027, version 0.9.2)
+## Status (2 January 2027, version 0.10.0)
+
+Version 0.10.0 (code 14, schema 7) adds **outings** (see below). It was installed on the owner's phone on 2 January 2027 at 20:50 with its data intact. The copies taken before it are in `.android-dev/phone-backup-0.10.0/` and, on the phone, `no_backup/before-0.10.0/`.
+
+Version 0.9.3 (code 13) makes payment rows show which way money went (see **Payment rows** below) and revises the categories. It was installed on the owner's phone on 2 January 2027 at 20:26 with its data intact. The copies taken before it are in `.android-dev/phone-backup-0.9.3/` and, on the phone, `no_backup/before-0.9.3/`.
+
+To change the phone's data directly, when the owner asks for it: stop the app, edit a fresh copy on the computer with checks, compare hashes, write it back into the same file, then open M³ again, because a stopped app hears no payments.
 
 Version 0.9.2 (code 12) adds **money held for others** on Home (see below). It was installed on the owner's phone on 2 January 2027 at 00:00 with its data intact. The copies taken before it are in `.android-dev/phone-backup-0.9.2/` and, on the phone, `no_backup/before-0.9.2/`.
 
@@ -14,9 +20,11 @@ Version 0.9.1 (code 11) was installed on the owner's phone on 1 January 2027 at 
 
 The revised 0.9.0 (version code 10), with the Codex work below, was installed on the owner's phone on 1 January 2027 at 12:27 with its data intact. An earlier 0.9.0 had the same version code, so compare the APK's SHA-256 to tell builds apart. Builds for the phone use `~/.android/debug.keystore` through `scripts/emulator.sh build`. The database is schema 6. The copy taken before the install is in `.android-dev/phone-backup-0.9.0-revision/`, which Git ignores. The popup still has to be confirmed with a real payment.
 
+**Open findings:** the whole code was audited on 2 January 2027. `AUDIT.md` lists what to fix, most important first. Tick a finding there when it is fixed.
+
 ## Latest work from Codex
 
-- Work is on `new-views`. Commit `d9c301e` holds the original Claude changes and the Codex follow-up. It has not been pushed.
+- Work is on `new-views`. Commit `d9c301e` holds the original Claude changes and the Codex follow-up.
 - The design reference is the owner's downloaded `M³ new views.html` in the repository root, which is not in Git. The approved variants are **Home B** and **Budgets A**. The owner also asked for every chart to stay visible when its data is missing. Keep the gray placeholders, the balance forecast when there is enough history, and the neutral empty days in the Payments calendar.
 - Codex checked the nine applicable boards against the app and revised the differences. `TransactionScreen.kt` now routes Add Budget, Change Budget and Settings as full pages without the bottom tabs. Home before a starting balance has its month switcher and three totals. Cash Flow and Spending use the artifact's chart sizes and order. Spending's extra payment and category details remain reachable below the overview. Settings uses compact status and disclosure copy. All 95 icon instances across the selected boards matched the updated vector paths and stroke widths in `LedgerIcons.kt`.
 - Latest build is `app/build/outputs/apk/debug/app-debug.apk`. Gradle built the app and test APKs, and `apksigner verify` passed. The emulator instrumentation suite passed. Live and empty screens were checked on the emulator, and a demo budget was created, edited and removed through the new full-page editor. For instrumentation diagnostics, run `adb -s emulator-5580 shell am instrument -w -r dev.m3.tracker.test/dev.m3.tracker.LedgerUpgradeTest` after installing both APKs. The raw flag exposes the completion code that the wrapper can otherwise miss.
@@ -28,7 +36,7 @@ The revised 0.9.0 (version code 10), with the Codex work below, was installed on
 The main Codex conversation for this handover is stored locally at:
 
 ```text
-/home/arnftz/.codex/sessions/2027/01/01/rollout-2027-01-01T10-41-37-01a2cfa9-211d-7b23-b726-1140e45ca628.jsonl
+~/.codex/sessions/2027/01/01/rollout-2027-01-01T10-41-37-01a2cfa9-211d-7b23-b726-1140e45ca628.jsonl
 ```
 
 Codex stores its other sessions in `~/.codex/sessions/YYYY/MM/DD/`. The rollout JSONL contains many event types. For the conversation, read `response_item` records where `payload.type` is `message` and `payload.role` is `user` or `assistant`. The most relevant turns start with “do it”, “verify all the screens and icons”, and “make the changes”.
@@ -45,9 +53,13 @@ The preceding Claude Code session is at `~/.claude-dato/projects/-home-arnftz-Pr
 
 **Logo.** On 1 January 2027 the owner chose M³ in Almendra Display, white with a green 3 on near-black, after turning down every picture idea. **Spirax** and **Romanesco** are the runners-up they asked to keep on record. All three are drawn in `design/logo/`. The app icon is `mipmap-anydpi/ic_launcher.xml`, with its lines thickened for small sizes and a one-colour version for themed icons. It has been on the phone since 0.9.1.
 
+**Payment rows.** `PaymentRows.kt` draws every payment in a list. The owner picked option C with B's icons from mock-ups (`.android-dev/mockups/money-in-out/`). Money from a friend or savings is green with a "+" and reads "From Ravi"; money to them reads "To Kabir". The mark is the friend's initials with a small arrow in or out. `paymentLines` puts the friends' parts of a split bill on the bill's own row ("₹1,600 for 2 friends", "your part"). If a filter leaves the bill out, each part is a row again. Totals never depend on these rows.
+
+**Outings (0.10.0).** `Outings.kt`. The owner wanted a whole outing (bill, cover charges, travel, paybacks) as one entry that opens to a breakdown. Hold a payment, or use "Group with other payments" in its details, tick the rest and name it. `outings` holds the name and `entries.outing_id` the group, set only on the first part of a split payment; the other parts follow it when loaded. Grouping never changes an amount, category or day, so an outing over two days can show more than one day's total. The row stands at the last money spent, so later paybacks don't move it. Searches, filters, the calendar's day and account pages show the payments themselves (`listLines` and `paymentLines` in `PaymentRows.kt`). The page shows the owner's part by category, then one line per friend. The mock-up is in `.android-dev/mockups/outing/`.
+
 **Backup.** `Backup.kt` writes a zip of the database and receipts to a folder the owner picks, weekly when the app opens, plus restore and CSV export. The files are not encrypted.
 
-The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. `defaultCategories` only fills a new ledger, so a new default must also be added to the owner's own list. On 1 January 2027 Personal Care (Hair Care, Skin Care, Toiletries) and Health › Supplements were added to both. Later that day the owner revised the list, on the phone and in the code: Health › Medical (was Health), Social Life › Going out, Food › Snacks & Beverages (merged), Utilities › Subscriptions, Education › Books & Supplies (was School supplies), a new Shopping (Electronics, Home), and Interest as income. Petty cash was merged into Allowance and Outsourcing removed. The copies from before are in `.android-dev/phone-backup-categories/` and `.android-dev/phone-backup-categories-2/`. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
+The owner wants records stored the way Realbyte does it. `note` is the short title; `notes` is the longer description; `party` is the payee from the SMS. Categories are a managed list in `category_options`. `defaultCategories` only fills a new ledger, so a new default must also be added to the owner's own list. The current list is in `Categories.kt`. One bill gets one category. Keep new categories few. The owner chose not to import old history: the ledger starts fresh for 2027. Keep import, backup and export files out of Git.
 
 ## Balance, insights and settings (0.9.0)
 
@@ -115,7 +127,7 @@ Start with an Android notification channel and direct actions. A high-importance
 
 ## Current implementation
 
-Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.9.2` (code 12), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
+Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLiteOpenHelper`. Package `dev.m3.tracker`, version `0.10.0` (code 14), minimum Android API 26, compile and target API 35. The current development path is a locally built debug APK installed over USB. There is no backend, Play release, or SMS inbox backfill.
 
 | File under `app/src/main/java/dev/m3/tracker/` | Responsibility |
 | --- | --- |
@@ -125,14 +137,14 @@ Native Android app with Kotlin, Jetpack Compose Material 3, and SQLite via `SQLi
 | `KotakParser.kt` | Parses supported Kotak UPI debit/credit templates, amounts, payees, references, and masked account suffixes. |
 | `Ledger.kt` and `LedgerModels.kt` | Database migration, CRUD, learned category and account mappings, review flags, transfers, and account balances. |
 | `TransactionScreen.kt` | App shell: bottom bar, shared month, permissions, and routes to sheets. |
-| `HomeScreen.kt`, `PaymentsScreen.kt`, `InsightsScreen.kt`, `AccountsScreen.kt` | The four tabs. `LedgerComponents.kt` holds shared rows, buttons and formatting; `Insights.kt` the month totals. |
+| `HomeScreen.kt`, `PaymentsScreen.kt`, `InsightsScreen.kt`, `AccountsScreen.kt` | The four tabs. `PaymentRows.kt` holds the payment rows; `LedgerComponents.kt` shared buttons and formatting; `Insights.kt` the month totals. |
 | `TransactionSheets.kt` and `AccountSheets.kt` | Entry and transfer editors, category and account assignment, account setup, and receipt UI. |
 | `ReceiptFiles.kt` | Copies selected receipt images into app-private files and handles preview and removal. |
 | `MainActivity.kt` and `LedgerTheme.kt` | Entry point and current Compose theme. |
 
 ### Data and behavior to preserve
 
-- `ledger.db` schema version 6 migrates versions 1 to 5 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, `receipts`, `payee_accounts`, `balance_checks`, `budgets`, and `recurring`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
+- `ledger.db` schema version 7 migrates versions 1 to 6 in place. Tables are `entries`, `categories` (learned payee rules), `category_options`, `accounts`, `kotak_accounts`, `sms_sources`, `receipts`, `payee_accounts`, `balance_checks`, `budgets`, `recurring`, and `outings`. Amounts are positive integer paise, with direction stored separately. Previous entries, timestamps, categories, learned rules, and SMS deduplication keys survive the upgrade. Legacy entries can remain unassigned.
 - `categories` remembers the last explicit category and subcategory for a normalized payee and direction. Editing an older entry’s notes or other unrelated details preserves the newer learned rule. An unknown category or unknown SMS account can independently put a record into review.
 - Account mappings use the masked bank suffix. Confirming a mapping can resolve other matching pending records. SMS alerts with no suffix are routed only if the owner has explicitly selected a default. Accounts can have dated opening balances.
 - `sms_sources` keeps parsed source metadata and a unique deduplication key. A reference-based key incorporates direction so opposite legs can share a reference. Without a reference the receiver uses the SMS timestamp and a hash. Deleted or merged records retain the source key needed to avoid replay. Raw SMS bodies, receipts, and actual transaction data belong on-device.

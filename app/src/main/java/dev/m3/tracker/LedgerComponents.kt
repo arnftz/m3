@@ -1,7 +1,6 @@
 package dev.m3.tracker
 
 import android.icu.text.NumberFormat
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -149,45 +148,6 @@ internal fun DayHeading(label: String, total: Long, modifier: Modifier = Modifie
         val color = MaterialTheme.colorScheme.onSurfaceVariant
         Text(label, Modifier.weight(1f), color = color, style = MaterialTheme.typography.labelMedium)
         if (total > 0) Text(inr(total), color = color, style = MaterialTheme.typography.labelMedium)
-    }
-}
-
-private fun subtitle(entry: Transaction, accounts: List<Account>): String {
-    val details = entry.details
-    fun account(id: Long?) = accounts.firstOrNull { it.id == id }?.name ?: "Unassigned"
-    return when {
-        details.direction == Direction.TRANSFER -> "${account(details.accountId)} to ${account(details.destinationId)}"
-        entry.needsAccount && entry.needsCategory -> "Needs a category and an account"
-        entry.needsAccount -> "Needs an account"
-        entry.needsCategory -> "Needs a category"
-        entry.refundOf != null -> "Refund"
-        else -> categoryText(details.category)
-    }
-}
-
-@Composable
-internal fun PaymentRow(entry: Transaction, accounts: List<Account>, onClick: () -> Unit, detail: String? = null) {
-    val details = entry.details
-    Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).heightIn(min = 56.dp).padding(vertical = 7.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically,
-    ) {
-        when {
-            details.direction == Direction.TRANSFER -> Icon(LedgerIcons.Transfer, contentDescription = null)
-            details.direction == Direction.INCOME && details.category.name.isBlank() ->
-                Icon(LedgerIcons.Income, contentDescription = null)
-            else -> CategoryIcon(details.category.name)
-        }
-        Column(Modifier.weight(1f)) {
-            Text(details.title, style = MaterialTheme.typography.titleSmall)
-            val refunded = if (entry.refunded > 0) ", ${inr(entry.refunded)} refunded" else ""
-            Text((detail ?: subtitle(entry, accounts)) + refunded, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                style = MaterialTheme.typography.bodySmall)
-        }
-        Text(
-            amountText(details), style = MaterialTheme.typography.titleMedium,
-            color = if (details.direction == Direction.INCOME) MaterialTheme.ledger.income else Color.Unspecified,
-        )
     }
 }
 

@@ -220,6 +220,8 @@ internal fun DetailsSheet(
     onViewReceipt: (Receipt) -> Unit,
     onRemoveReceipt: (Receipt) -> Unit,
     onDelete: () -> Unit,
+    outing: String? = null,
+    onOuting: () -> Unit = {},
     repeats: String? = null,
     onRepeats: () -> Unit = {},
     refund: @Composable () -> Unit = {},
@@ -238,6 +240,8 @@ internal fun DetailsSheet(
         if (details.note.isNotBlank() && details.party.isNotBlank()) Text(details.party)
         Text(DateTimeFormatter.ofLocalizedDateTime(FormatStyle.MEDIUM).format(
             Instant.ofEpochMilli(details.time).atZone(ZoneId.systemDefault())))
+        // Tapping a split bill is how to see who each part was for, so that comes first.
+        if (split) splitSection()
         if (transfer) Text("${account ?: "Unassigned"} to ${destination ?: "Unassigned"}")
         else {
             Text("Account: ${account ?: "Unassigned"}")
@@ -260,7 +264,7 @@ internal fun DetailsSheet(
                 alert.suffix?.let { "••$it" }, alert.reference?.let { "Ref $it" })
             Text(metadata.joinToString(", "), style = MaterialTheme.typography.bodySmall)
         }
-        splitSection()
+        if (!split) splitSection()
         HorizontalDivider()
         Text("Receipts", style = MaterialTheme.typography.titleSmall)
         for (receipt in entry.receipts) {
@@ -272,6 +276,7 @@ internal fun DetailsSheet(
         TextButton(onClick = onAddReceipt) { Text("Add receipt photo") }
         HorizontalDivider()
         AccentButton("Edit details", onEdit, Modifier.fillMaxWidth())
+        TextButton(onClick = onOuting) { Text(if (outing == null) "Group with other payments" else "Open $outing") }
         if (repeats != null) TextButton(onClick = onRepeats) { Text(repeats) }
         if (!split && entry.alerts.distinctBy { it.direction }.size == 1) TextButton(onClick = onTransfer) {
             Text(if (transfer) "Link a matching alert" else "Convert to transfer")

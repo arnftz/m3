@@ -66,6 +66,8 @@ internal data class Transaction(
     val refunded: Long = 0,
     /** On a linked income, how much of it went to lowering the purchase. */
     val offset: Long = 0,
+    /** The [Outing] it is shown under. Every part of a split payment follows the first. */
+    val outing: Long? = null,
 ) {
     /** The owner's own account digits, from whichever alert gave them. */
     val suffix: String? get() = alerts.firstNotNullOfOrNull { it.suffix }
@@ -78,6 +80,9 @@ internal data class Transaction(
     val needsAccount: Boolean get() = details.accountId == null && alerts.isNotEmpty()
     val needsReview: Boolean get() = needsCategory || needsAccount
 }
+
+/** Payments shown as one, such as an evening out. It changes no amount, category or date. */
+internal data class Outing(val id: Long, val name: String)
 
 /** What the bank showed for an account at one moment. */
 internal data class BalanceCheck(val id: Long, val accountId: Long, val time: Long, val paise: Long)
@@ -105,6 +110,7 @@ internal data class LedgerSnapshot(
     /** Monthly limits by top-level category; a blank name is all spending. */
     val budgets: Map<String, Long> = emptyMap(),
     val recurring: List<RecurringRule> = emptyList(),
+    val outings: List<Outing> = emptyList(),
     /** False until the database has been read, so that an empty ledger is not mistaken for a new one. */
     val loaded: Boolean = false,
 )

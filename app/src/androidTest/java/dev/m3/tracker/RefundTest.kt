@@ -78,8 +78,8 @@ private fun exerciseRefundLinking(context: Context, name: String) {
         check(bank.trackedBalance(all()).compareTo(balance) == 0 && ledger.snapshot.value.payeeAccounts == payees)
 
         val rows = Backup.csv(ledger.snapshot.value).trimEnd().split("\r\n")
-        check(rows.first().endsWith("\"reference\",\"refund for\""))
-        check(rows.count { it.endsWith("\"Demo Shop, 2025-01-10\"") } == 2)
+        check(rows.first().endsWith("\"reference\",\"refund for\",\"group\""))
+        check(rows.count { it.endsWith("\"Demo Shop, 2025-01-10\",\"\"") } == 2)
         check(rows.single { "\"1000.00\"" in it }.endsWith(",\"\""))
 
         ledger.linkRefund(first, null)
